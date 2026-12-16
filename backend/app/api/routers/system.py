@@ -207,7 +207,7 @@ def settings_status():
                           "local_model": s.local_whisper_model},
         "storage": {"backend": s.storage_backend},
         "encryption_configured": bool(s.encryption_key),
-        "auth_enabled": bool(s.admin_token),
+        "auth_enabled": s.auth_enabled,
         "notify_webhook_configured": bool(s.notify_webhook_url),
         "default_campaign_budget_usd": s.default_campaign_budget_usd,
         "platforms": {k: {"configured": p.configured(), "setup": p.setup_help(), "scopes": p.scopes}

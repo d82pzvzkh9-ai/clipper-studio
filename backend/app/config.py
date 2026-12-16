@@ -21,7 +21,13 @@ class Settings(BaseSettings):
     web_base_url: str = "http://localhost:3000"
     cors_origins: list[str] = ["http://localhost:3000"]
     # Single-user dashboard protection. Required in production.
+    # Machine-to-machine bearer token (scripts, n8n). Also signs dashboard sessions unless SESSION_SECRET is set.
     admin_token: str | None = None
+    # Dashboard sign-in: either a pbkdf2 hash (preferred, `python -m app.security hash-password`) or a plain password.
+    admin_password_hash: str | None = None
+    admin_password: str | None = None
+    session_secret: str | None = None
+    session_hours: int = 72
     # Fernet key used to encrypt OAuth tokens at rest. Required in production.
     encryption_key: str | None = None
 
@@ -69,6 +75,10 @@ class Settings(BaseSettings):
     notify_webhook_url: str | None = None  # e.g. an n8n / Slack webhook
 
     @property
+    def auth_enabled(self) -> bool:
+        return bool(self.admin_token or self.admin_password_hash or self.admin_password)
+
+    @property
     def is_production(self) -> bool:
         return self.environment == "production"
 
@@ -82,6 +92,8 @@ def get_settings() -> Settings:
     s = Settings()
     if s.is_production:
         missing = [n for n in ("admin_token", "encryption_key") if not getattr(s, n)]
+        if not (s.admin_password_hash or s.admin_password):
+            missing.append("admin_password_hash")
         if missing:
             raise RuntimeError(f"Missing required production settings: {', '.join(missing)}")
     return s

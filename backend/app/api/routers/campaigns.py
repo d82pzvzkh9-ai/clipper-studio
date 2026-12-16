@@ -71,7 +71,8 @@ def list_campaigns(db: Session = Depends(get_db)):
     out = []
     for c in rows:
         rb = latest_rulebook(db, c.id)
-        out.append(ser.campaign(c, stats=_stats(db, c.id), rulebook_status=rb.status if rb else None))
+        out.append(ser.campaign(c, stats=_stats(db, c.id), rulebook_status=rb.status if rb else None,
+                                rulebook=ser.rulebook(rb) if rb else None))
     return out
 
 
