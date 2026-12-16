@@ -1,5 +1,6 @@
 """Real FFmpeg / Whisper tests on generated development media."""
 
+import re
 
 import pytest
 
@@ -10,7 +11,7 @@ from app.services.signals import audio_signals, visual_signals
 from app.services.transcribe import transcribe
 
 
-from tests.conftest import local_whisper_available, reference_transcript
+from tests.conftest import LINES, local_whisper_available, reference_transcript
 
 HAS_WHISPER = local_whisper_available()
 
@@ -25,7 +26,14 @@ def test_local_whisper_word_timestamps(speech_video, tmp_path):
     res, cost = transcribe(speech_video, tmp_path, provider="local")
     assert cost == 0
     words = res["words"]
-    assert len(words) > 60 and "teacher" in res["text"].lower()
+    assert len(words) > 60
+    assert all(w["e"] >= w["s"] for w in words)
+    assert all(b["s"] >= a["s"] - 0.05 for a, b in zip(words, words[1:])), "timestamps must be ordered"
+    assert words[-1]["e"] <= probe(speech_video)["duration"] + 0.5
+    # synthetic espeak voice + tiny model: allow some misheard words, but most must match
+    norm = lambda t: re.sub(r"[^a-z0-9 ]", "", t.lower()).split()  # noqa: E731
+    ref = norm(" ".join(LINES))
+    assert qc.wer(ref, norm(res["text"])) < 0.3
 
 
 def test_reference_transcript_sane(transcript, speech_video):
