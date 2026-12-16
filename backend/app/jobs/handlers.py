@@ -12,8 +12,7 @@ from __future__ import annotations
 import json
 import shutil
 import zipfile
-from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select
 
@@ -905,11 +904,3 @@ def retention(ctx: JobContext) -> dict:
             if p.is_dir() and p.stat().st_mtime < cutoff:
                 shutil.rmtree(p, ignore_errors=True)
     return {"sources_deleted": deleted}
-
-
-def _unused_date(d: date) -> date:  # pragma: no cover
-    return d
-
-
-def _unused_path(p: Path) -> Path:  # pragma: no cover
-    return p

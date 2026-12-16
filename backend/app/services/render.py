@@ -11,7 +11,6 @@ and the user can correct it manually.
 
 from __future__ import annotations
 
-import math
 import re
 from pathlib import Path
 
@@ -341,7 +340,3 @@ def perceptual_hash(video: Path, at: float = 1.0) -> str:
 
 def hamming(a: str, b: str) -> int:
     return sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
-
-
-def _unused(math=math):  # keep import for expression helpers
-    return math.pi

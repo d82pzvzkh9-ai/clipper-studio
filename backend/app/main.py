@@ -1,6 +1,7 @@
 """FastAPI application: `uvicorn app.main:app`."""
 
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,7 +12,13 @@ from app.security import require_admin
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
-app = FastAPI(title="Clipper Studio API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app):
+    _startup()
+    yield
+
+
+app = FastAPI(title="Clipper Studio API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -23,7 +30,6 @@ app.include_router(sources.router, dependencies=protected)
 app.include_router(clips.router, dependencies=protected)
 
 
-@app.on_event("startup")
 def _startup() -> None:
     import app.jobs.handlers  # noqa: F401  (handler registry; also used for synchronous checks)
     from app.db import session_scope

@@ -235,6 +235,7 @@ dependencies = [
     { name = "boto3" },
     { name = "cryptography" },
     { name = "fastapi" },
+    { name = "faster-whisper" },
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "numpy" },
@@ -245,11 +246,6 @@ dependencies = [
     { name = "python-multipart" },
     { name = "sqlalchemy" },
     { name = "uvicorn", extra = ["standard"] },
-]
-
-[package.optional-dependencies]
-local-whisper = [
-    { name = "faster-whisper" },
 ]
 
 [package.dev-dependencies]
@@ -266,7 +262,7 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.45.2" },
     { name = "cryptography", specifier = ">=51.0.1" },
     { name = "fastapi", specifier = ">=0.168.1" },
-    { name = "faster-whisper", marker = "extra == 'local-whisper'", specifier = ">=1.2.1" },
+    { name = "faster-whisper", specifier = ">=1.2.1" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "numpy", specifier = ">=2.5.5" },
@@ -278,7 +274,6 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.58.0" },
 ]
-provides-extras = ["local-whisper"]
 
 [package.metadata.requires-dev]
 dev = [
