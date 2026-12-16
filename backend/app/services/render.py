@@ -1,0 +1,347 @@
+"""Vertical short-form rendering with FFmpeg.
+
+Output: 1080×1920, 9:16, H.264 High (yuv420p), AAC 48 kHz, ≤60 fps, loudness-normalised
+to −14 LUFS, faststart MP4. Burned-in subtitles (ASS via libass) with active-word
+highlight, placed inside the platform-safe area. A small advertising disclosure
+label is burned in at the top (Clip Army Art. 7: visible without scrolling or clicking).
+
+The renderer is driven by an *edit plan* (JSON) so QC can adjust it and re-render,
+and the user can correct it manually.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from app.services.media import iter_frames, probe, run
+from app.services.signals import detect_faces
+
+OUT_W, OUT_H = 1080, 1920
+# Safe area (fraction of height/width) that avoids TikTok/Reels/Shorts UI overlays.
+SAFE = {"top": 0.11, "bottom": 0.24, "right": 0.13, "left": 0.06}
+FONT_DIRS = ["/usr/share/fonts/opentype/inter", "/usr/share/fonts/truetype/inter", "/usr/share/fonts"]
+
+MAX_INNER_GAP = 0.8   # silences longer than this inside a clip are shortened
+KEEP_GAP = 0.3        # ... to this
+
+
+# ----------------------------------------------------------------------------- edit plan
+
+
+def build_segments(start: float, end: float, words: list[dict], audio_events: list[dict],
+                   remove_silence: bool = True) -> list[list[float]]:
+    """Keep [start,end] but shorten long silent gaps between words (never across laughter/reactions)."""
+    if not remove_silence:
+        return [[start, end]]
+    ws = [w for w in words if w["s"] >= start - 0.05 and w["e"] <= end + 0.05]
+    reactions = [(e["t"], e["end"]) for e in audio_events if e["type"] in {"laughter_like", "energy_burst"}]
+    segs: list[list[float]] = []
+    seg_start = start
+    for a, b in zip(ws, ws[1:]):
+        gap = b["s"] - a["e"]
+        if gap > MAX_INNER_GAP and not any(r0 < b["s"] and r1 > a["e"] for r0, r1 in reactions):
+            cut_a = a["e"] + KEEP_GAP / 2
+            cut_b = b["s"] - KEEP_GAP / 2
+            segs.append([round(seg_start, 3), round(cut_a, 3)])
+            seg_start = cut_b
+    segs.append([round(seg_start, 3), round(end, 3)])
+    return [s for s in segs if s[1] - s[0] > 0.2]
+
+
+def map_time(t: float, segments: list[list[float]]) -> float | None:
+    """Source time → output time (None if t falls in a removed gap)."""
+    acc = 0.0
+    for s, e in segments:
+        if s <= t <= e:
+            return acc + (t - s)
+        acc += e - s
+    return None
+
+
+def output_duration(segments: list[list[float]]) -> float:
+    return sum(e - s for s, e in segments)
+
+
+def track_subject(src: Path, segments: list[list[float]], src_w: int, src_h: int, *, fps: float = 4.0) -> dict:
+    """Decide layout and a crop path (output-time keyframes of the crop centre, 0..1)."""
+    if src_w / src_h <= 9 / 16 + 0.02:
+        return {"layout": "native", "keyframes": []}
+    samples: list[tuple[float, list, float]] = []  # (out_t, faces, mouth activity per face)
+    prev = None
+    acc = 0.0
+    for s, e in segments:
+        for t, img in iter_frames(src, fps=fps, width=480, start=s, duration=e - s):
+            faces = detect_faces(img)
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            act = []
+            for f in faces:
+                h, w = gray.shape
+                x0, x1 = int((f.x - f.w / 2) * w), int((f.x + f.w / 2) * w)
+                y0, y1 = int(f.y * h), int((f.y + f.h / 2) * h)  # lower half = mouth region
+                if prev is not None and x1 > x0 and y1 > y0:
+                    act.append(float(np.abs(gray[y0:y1, x0:x1].astype(np.int16) - prev[y0:y1, x0:x1]).mean()))
+                else:
+                    act.append(0.0)
+            prev = gray
+            samples.append((acc + (t - s), faces, act))
+        acc += e - s
+
+    with_faces = [x for x in samples if x[1]]
+    if not samples or len(with_faces) < 0.4 * len(samples):
+        return {"layout": "fit", "keyframes": [], "face_coverage": round(len(with_faces) / max(1, len(samples)), 2)}
+
+    crop_frac = (src_h * 9 / 16) / src_w  # crop width as fraction of source width
+    # choose the active subject per sample: mouth activity, size, stickiness
+    targets: list[tuple[float, float]] = []
+    cur = None
+    for t, faces, act in samples:
+        if not faces:
+            targets.append((t, cur if cur is not None else 0.5))
+            continue
+        best_i = max(range(len(faces)), key=lambda i: act[i] * 2 + faces[i].w * 10 +
+                     (1.5 if cur is not None and abs(faces[i].x - cur) < crop_frac / 3 else 0))
+        targets.append((t, faces[best_i].x))
+        cur = faces[best_i].x
+
+    # median filter to remove flicker
+    xs = np.array([x for _, x in targets])
+    k = 5
+    med = np.array([np.median(xs[max(0, i - k // 2): i + k // 2 + 1]) for i in range(len(xs))])
+    # dead-zone camera: hold position until subject leaves the inner zone; cut on big jumps
+    keyframes: list[list[float]] = []
+    cam = float(med[0])
+    keyframes.append([0.0, cam])
+    dead = crop_frac * 0.18
+    for (t, _), x in zip(targets, med):
+        if abs(x - cam) > crop_frac * 0.6:      # different person → hard cut
+            keyframes.append([round(t, 2), float(x)])
+            cam = float(x)
+        elif abs(x - cam) > dead:               # drift → move smoothly
+            cam = cam + (x - cam) * 0.6
+            keyframes.append([round(t, 2), float(cam)])
+    # thin keyframes (max ~2 per second)
+    thinned = [keyframes[0]]
+    for kf in keyframes[1:]:
+        if kf[0] - thinned[-1][0] >= 0.5 or abs(kf[1] - thinned[-1][1]) > crop_frac * 0.6:
+            thinned.append(kf)
+    return {"layout": "track", "keyframes": [[t, round(min(1, max(0, x)), 4)] for t, x in thinned[:120]],
+            "face_coverage": round(len(with_faces) / len(samples), 2)}
+
+
+def crop_x_expr(keyframes: list[list[float]], src_w: int, crop_w: int) -> str:
+    """Piecewise crop-x expression. Hard cuts for big jumps, 0.4 s eases for small moves."""
+    def px(c: float) -> int:
+        return int(min(max(c * src_w - crop_w / 2, 0), src_w - crop_w))
+
+    if not keyframes:
+        return str(px(0.5))
+    expr = str(px(keyframes[-1][1]))
+    for i in range(len(keyframes) - 1, 0, -1):
+        t, c = keyframes[i]
+        prev_c = keyframes[i - 1][1]
+        a, b = px(prev_c), px(c)
+        if abs(c - prev_c) * src_w > crop_w * 0.6:
+            seg = str(a)  # until t hold previous, then cut
+            expr = f"if(lt(t,{t:.3f}),{seg},{expr})"
+        else:
+            t0 = max(keyframes[i - 1][0], t - 0.4)
+            ease = f"({a}+({b - a})*(1-cos(PI*(t-{t0:.3f})/{max(0.01, t - t0):.3f}))/2)"
+            expr = f"if(lt(t,{t0:.3f}),{a},if(lt(t,{t:.3f}),{ease},{expr}))"
+    return expr
+
+
+# ----------------------------------------------------------------------------- subtitles
+
+
+def _ass_time(t: float) -> str:
+    t = max(0.0, t)
+    h = int(t // 3600)
+    m = int(t % 3600 // 60)
+    s = t % 60
+    return f"{h}:{m:02d}:{s:05.2f}"
+
+
+def _esc(text: str) -> str:
+    return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
+
+
+def group_words(words: list[dict], max_words: int = 3, max_chars: int = 18) -> list[list[dict]]:
+    groups: list[list[dict]] = []
+    cur: list[dict] = []
+    for w in words:
+        text_len = sum(len(x["w"]) + 1 for x in cur) + len(w["w"])
+        if cur and (len(cur) >= max_words or text_len > max_chars or w["s"] - cur[-1]["e"] > 0.5):
+            groups.append(cur)
+            cur = []
+        cur.append(w)
+        if re.search(r"[.!?,;:]$", w["w"]):
+            groups.append(cur)
+            cur = []
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def build_ass(words_out: list[dict], *, disclosure: str | None, duration: float, emphasis: list[str] | None = None,
+              highlight_color: str = "&H0000E5FF&", position: float = 0.70, uppercase: bool = False,
+              font: str = "Inter", font_size: int = 76) -> str:
+    """words_out: words already mapped to output time."""
+    margin_v = int(OUT_H * (1 - position))
+    margin_v = max(margin_v, int(OUT_H * SAFE["bottom"]))
+    margin_r = int(OUT_W * SAFE["right"])
+    margin_l = int(OUT_W * SAFE["left"]) + (margin_r - int(OUT_W * SAFE["left"])) // 2
+    emph = {e.lower().strip(".,!?") for e in (emphasis or [])}
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {OUT_W}
+PlayResY: {OUT_H}
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Sub,{font},{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,{margin_l},{margin_r},{margin_v},1
+Style: Disclosure,{font},38,&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,1,0,3,10,0,8,60,60,{int(OUT_H * SAFE['top'])},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    lines = []
+    if disclosure:
+        lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(duration)},Disclosure,,0,0,0,,{_esc(disclosure)}")
+    for g in group_words(words_out):
+        g_start = g[0]["s"]
+        g_end = g[-1]["e"] + 0.12
+        for i, w in enumerate(g):
+            seg_start = g_start if i == 0 else w["s"]
+            seg_end = g[i + 1]["s"] if i + 1 < len(g) else g_end
+            if seg_end <= seg_start:
+                continue
+            parts = []
+            for j, x in enumerate(g):
+                t = x["w"].upper() if uppercase else x["w"]
+                t = _esc(t)
+                if j == i:
+                    parts.append(f"{{\\c{highlight_color}\\fscx108\\fscy108}}{t}{{\\r}}")
+                elif x["w"].lower().strip(".,!?") in emph:
+                    parts.append(f"{{\\c&H0066FF66&}}{t}{{\\r}}")
+                else:
+                    parts.append(t)
+            lines.append(f"Dialogue: 0,{_ass_time(seg_start)},{_ass_time(seg_end)},Sub,,0,0,0,,{' '.join(parts)}")
+    return head + "\n".join(lines) + "\n"
+
+
+def map_words(words: list[dict], segments: list[list[float]]) -> list[dict]:
+    out = []
+    for w in words:
+        s = map_time(w["s"], segments)
+        e = map_time(w["e"], segments)
+        if s is None and e is None:
+            continue
+        if s is None:
+            s = max(0.0, e - (w["e"] - w["s"]))
+        if e is None:
+            e = s + (w["e"] - w["s"])
+        out.append({**w, "s": round(s, 3), "e": round(e, 3)})
+    return out
+
+
+# ----------------------------------------------------------------------------- render
+
+
+def font_dir() -> str:
+    for d in FONT_DIRS:
+        if Path(d).exists():
+            return d
+    return "/usr/share/fonts"
+
+
+def render(src: Path, out: Path, plan: dict, words: list[dict], work: Path) -> dict:
+    info = probe(src)
+    W, H = info["width"], info["height"]
+    fps = info["fps"] or 30
+    out_fps = 30 if fps < 23 else min(60, round(fps)) if fps <= 61 else 30
+    segments = plan["segments"]
+    seg0 = segments[0][0]
+    total_in = segments[-1][1] - seg0
+    pre = min(1.0, seg0)
+    ss = seg0 - pre
+    rel = [[s - ss, e - ss] for s, e in segments]
+    dur = output_duration(segments)
+
+    words_out = map_words([w for w in words if w["e"] > segments[0][0] and w["s"] < segments[-1][1]], segments)
+    ass_path = work / "subs.ass"
+    ass_path.write_text(build_ass(words_out, disclosure=plan.get("disclosure"), duration=dur,
+                                  emphasis=plan.get("emphasis"), position=plan.get("subtitle_position", 0.70),
+                                  uppercase=plan.get("uppercase", False)), encoding="utf-8")
+
+    fc = []
+    for i, (s, e) in enumerate(rel):
+        fc.append(f"[0:v]trim=start={s:.3f}:end={e:.3f},setpts=PTS-STARTPTS[v{i}]")
+        fc.append(f"[0:a]atrim=start={s:.3f}:end={e:.3f},asetpts=PTS-STARTPTS,afade=t=in:d=0.02,"
+                  f"afade=t=out:st={max(0, e - s - 0.03):.3f}:d=0.03[a{i}]")
+    n = len(rel)
+    fc.append("".join(f"[v{i}][a{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=1[vc][ac]")
+    layout = plan.get("layout", "track")
+    subs = f"subtitles=filename='{ass_path}':fontsdir='{font_dir()}'"
+    if layout == "track":
+        cw = int(H * 9 / 16) // 2 * 2
+        x = crop_x_expr(plan.get("keyframes") or [], W, cw)
+        fc.append(f"[vc]crop=w={cw}:h={H}:x='{x}':y=0,scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1,fps={out_fps},{subs}[vout]")
+    elif layout == "native":
+        fc.append(f"[vc]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                  f"pad={OUT_W}:{OUT_H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={out_fps},{subs}[vout]")
+    else:  # fit: full frame over blurred fill
+        zoom = plan.get("fit_zoom", 1.0)
+        fg_w = int(OUT_W * zoom) // 2 * 2
+        fc.append(f"[vc]split[bg][fg];[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+                  f"gblur=sigma=12,scale={OUT_W}:{OUT_H},eq=brightness=-0.10[bgb];"
+                  f"[fg]scale={fg_w}:-2:flags=lanczos[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2-80,setsar=1,fps={out_fps},{subs}[vout]")
+    lufs = plan.get("loudness_lufs", -14)
+    fc.append(f"[ac]loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000[aout]")
+
+    cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{ss:.3f}", "-t", f"{total_in + pre + 0.5:.3f}", "-i", str(src),
+           "-filter_complex", ";".join(fc), "-map", "[vout]", "-map", "[aout]",
+           "-c:v", "libx264", "-preset", plan.get("preset", "medium"), "-crf", str(plan.get("crf", 19)),
+           "-profile:v", "high", "-level", "4.2", "-pix_fmt", "yuv420p", "-maxrate", "14M", "-bufsize", "28M",
+           "-g", str(out_fps * 2), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+           "-movflags", "+faststart", str(out)]
+    run(cmd, timeout=3600)
+    thumb = out.with_suffix(".jpg")
+    run(["ffmpeg", "-y", "-v", "error", "-ss", f"{min(1.0, dur / 3):.2f}", "-i", str(out), "-frames:v", "1",
+         "-q:v", "3", str(thumb)])
+    return {"duration": round(dur, 3), "ass": ass_path, "thumbnail": thumb, "words_out": words_out,
+            "fps": out_fps, "layout": layout}
+
+
+def default_plan(start: float, end: float, words: list[dict], signals: dict, src: Path, info: dict,
+                 *, disclosure: str | None, remove_silence: bool = True) -> dict:
+    segs = build_segments(start, end, words, signals.get("audio", {}).get("events", []), remove_silence)
+    tr = track_subject(src, segs, info["width"], info["height"])
+    return {"segments": segs, "layout": tr["layout"], "keyframes": tr.get("keyframes", []),
+            "face_coverage": tr.get("face_coverage"), "disclosure": disclosure, "subtitle_position": 0.70,
+            "emphasis": [], "loudness_lufs": -14, "remove_silence": remove_silence, "version": 1}
+
+
+def perceptual_hash(video: Path, at: float = 1.0) -> str:
+    """64-bit average hash of a frame; used to detect duplicate clips."""
+    from app.services.media import grab_frame
+
+    data = np.frombuffer(grab_frame(video, at, width=160), np.uint8)
+    img = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
+    small = cv2.resize(img, (8, 8), interpolation=cv2.INTER_AREA).astype(np.float32)
+    bits = (small > small.mean()).flatten()
+    return "".join("1" if b else "0" for b in bits)
+
+
+def hamming(a: str, b: str) -> int:
+    return sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
+
+
+def _unused(math=math):  # keep import for expression helpers
+    return math.pi
