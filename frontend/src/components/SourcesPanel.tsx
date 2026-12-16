@@ -6,6 +6,10 @@ import { api, fmtTime, getToken, useApi } from "@/lib/api";
 import type { Source } from "@/lib/types";
 import { Badge, Button, Card, Empty, ErrorBox, Field, inputCls, Progress, Table, Td } from "./ui";
 
+// Large uploads go straight to the API when NEXT_PUBLIC_DIRECT_API_URL is set (the Next.js proxy buffers bodies).
+// In production, route /api/* to the API at the reverse proxy and leave this empty.
+const UPLOAD_BASE = process.env.NEXT_PUBLIC_DIRECT_API_URL ?? "";
+
 export default function SourcesPanel({ campaignId }: { campaignId: string }) {
   const { data: sources, reload } = useApi<Source[]>(`/api/sources?campaign_id=${campaignId}`, { poll: 5000 });
   const [approved, setApproved] = useState(false);
@@ -25,7 +29,7 @@ export default function SourcesPanel({ campaignId }: { campaignId: string }) {
       fd.append("approved_source", String(approved));
       fd.append("title", f.name);
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `/api/campaigns/${campaignId}/sources/upload`);
+      xhr.open("POST", `${UPLOAD_BASE}/api/campaigns/${campaignId}/sources/upload`);
       const t = getToken();
       if (t) xhr.setRequestHeader("Authorization", `Bearer ${t}`);
       xhr.upload.onprogress = (e) => e.lengthComputable && setUpload(e.loaded / e.total);
