@@ -8,9 +8,9 @@ Last updated: 16 December 2026.
 |---|---|---|
 | Claude calls (rulebook extraction, moment judging, QC review, captions, content check) | Code paths covered by tests with deterministic fakes; never run against the real API | `ANTHROPIC_API_KEY` for a live run |
 | OpenAI transcription | Not run live | `OPENAI_API_KEY` |
-| Local transcription (faster-whisper) | Test is skipped here: the build environment cannot reach huggingface.co to download weights | Works on a machine with internet access |
+| Local transcription (faster-whisper) | Passes in GitHub CI with the `tiny` model on synthetic speech; not yet tried on a real podcast | A real episode |
 | TikTok, Instagram, YouTube uploads and metrics | Written against the official docs (Content Posting API, Instagram Graph resumable Reels upload, YouTube resumable upload); never run live | Developer apps and test accounts (see SETUP_INSTRUCTIONS.md §7) |
-| Docker images and CI workflow | Written, not yet built or run here | Docker host / first push to GitHub |
+| Docker images | Build in CI; the full compose stack has not been started end to end | A Docker host |
 
 ## Platform limits (by design, not bugs)
 

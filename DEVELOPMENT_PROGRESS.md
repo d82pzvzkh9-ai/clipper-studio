@@ -16,11 +16,11 @@ It has not yet been run against live Claude, OpenAI or platform APIs (see KNOWN_
 | 7 | Independent QC with up to 3 automatic re-edits | Done |
 | 8 | Captions, compliance, publishing (TikTok, Instagram, YouTube, package) | Done; package path tested, API uploads not run live |
 | 9 | Analytics and learning loop | Done, unit-level |
-| 10 | Dashboard (10 pages), sign-in, Docker, CI, docs | Done; Docker and CI not yet run |
+| 10 | Dashboard (10 pages), sign-in, Docker, CI, docs | Done; CI green (backend, frontend, Docker image build) |
 
 ## Test suite
 
-- Backend: 39 passed, 1 skipped (local whisper, model download blocked here). Ruff clean.
+- Backend: 40 tests. In GitHub CI all 40 pass, including real faster-whisper transcription; in the build sandbox the whisper test is skipped (model download blocked). Ruff clean.
 - Frontend: `pnpm lint` clean, `pnpm build` passes.
 - End-to-end test: briefing → rulebook → upload → ingest → transcribe → analyse → select → render → QC → captions → compliance → package → manual edit → re-render → QC.
 
@@ -31,4 +31,5 @@ It has not yet been run against live Claude, OpenAI or platform APIs (see KNOWN_
   - Sign-in: PBKDF2 password hash, signed session tokens, per-IP throttling; admin token for automation.
   - Large uploads bypass the Next.js proxy buffer; Docker Compose, Dockerfiles, CI workflow, `.env.example`.
   - Speaker-tracking tests with a scripted face detector.
+  - First CI runs found two real-Whisper problems (PyAV incompatibility, over-strict test); fixed. CI is green.
 - **Earlier**: backend core, pipeline handlers, publishers, 28 backend tests including the end-to-end pipeline.
