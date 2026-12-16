@@ -16,7 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.config import get_settings
-from app.services.media import extract_audio, probe
+from app.services.media import extract_audio, probe, read_pcm
 
 CHUNK_SECONDS = 600
 OPENAI_USD_PER_MIN = 0.006
@@ -77,12 +77,12 @@ def _local(video: Path, work: Path, *, language: str | None, progress) -> dict:
     try:
         from faster_whisper import WhisperModel
     except ImportError as e:  # pragma: no cover
-        raise RuntimeError("No transcription provider available: set OPENAI_API_KEY or install faster-whisper "
-                           "(uv sync --extra local-whisper).") from e
-    audio = extract_audio(video, work / "audio16k.wav")
-    duration = probe(audio)["duration"] or 1
+        raise RuntimeError("No transcription provider available: set OPENAI_API_KEY or install faster-whisper.") from e
+    # Decode with FFmpeg ourselves (16 kHz mono float32) so faster-whisper never needs PyAV.
+    pcm = read_pcm(video, sr=16000)
+    duration = len(pcm) / 16000 or 1
     model = WhisperModel(get_settings().local_whisper_model, device="cpu", compute_type="int8")
-    segs, info = model.transcribe(str(audio), language=language, word_timestamps=True, vad_filter=True,
+    segs, info = model.transcribe(pcm, language=language, word_timestamps=True, vad_filter=True,
                                   beam_size=5, condition_on_previous_text=False)
     words, segments, texts = [], [], []
     for s in segs:
