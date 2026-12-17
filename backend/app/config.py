@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     transcription_provider: str = "openai"  # openai | local
     local_whisper_model: str = "large-v3-turbo"
+    burn_in_disclosure: bool = Field(False, description="Also burn the ad disclosure into the video (default: caption only)")
     # Optional OpenCV YuNet face model (.onnx). Falls back to Haar cascades.
     face_model_path: str | None = None
 

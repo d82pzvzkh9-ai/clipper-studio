@@ -481,7 +481,9 @@ def clip_render(ctx: JobContext) -> dict:
             for k in ("layout", "subtitle_corrections", "emphasis", "version", "subtitle_position", "uppercase", "hook_text"):
                 if k in keep and (k != "layout" or keep.get("layout_forced")):
                     plan[k] = keep[k]
-        plan["disclosure"] = disclosure
+        # The ad disclosure goes in the caption (first line) and the paid-partnership toggle, not in the video,
+        # unless BURN_IN_DISCLOSURE is set.
+        plan["disclosure"] = disclosure if get_settings().burn_in_disclosure else None
         ctx.progress(0.2, "Rendering")
         out = work / f"clip_{attempt}.mp4"
         words_c = corrected_words(words, plan.get("subtitle_corrections"))
@@ -505,7 +507,7 @@ def clip_render(ctx: JobContext) -> dict:
             r = ClipRender(clip_id=cid_, platform="universal", attempt=attempt, storage_key=f"{base}.mp4",
                            subtitle_key=f"{base}.ass", thumbnail_key=f"{base}.jpg", duration=res["duration"],
                            width=1080, height=1920, sha256=sha256_file(out), status="done",
-                           meta={"layout": res["layout"], "fps": res["fps"], "disclosure": disclosure,
+                           meta={"layout": res["layout"], "fps": res["fps"], "disclosure": plan["disclosure"],
                                  "words_out": res["words_out"], "face_coverage": plan.get("face_coverage")})
             db.add(r)
             cl = db.get(Clip, cid_)

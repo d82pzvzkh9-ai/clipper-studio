@@ -44,3 +44,7 @@ A manual re-read of the whole episode found stronger moments than the first auto
 `large-v3-turbo` is now the default local model: on the test episode it transcribed 26 minutes in about 7 minutes on 4 CPU cores with far fewer Dutch errors than `small`.
 
 QC on Sonnet costs about half of Opus but was noticeably less consistent (it flip-flopped on start points and spelling). Opus is the safer default for `qc_review`.
+
+### Ad disclosure in the caption, not in the video
+
+Per the user: the "#ad" disclosure is no longer burned into the video. It is always the first caption line (visible without tapping "more"), a hashtag disclosure is moved out of the caption body, and the paid-partnership toggle stays on. `BURN_IN_DISCLOSURE=true` brings back the on-screen label.

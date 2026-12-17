@@ -70,7 +70,11 @@ def assemble(c: PlatformCaption, rb: RulebookData) -> dict:
     tags = _uniq([_tag(h) for h in rb.required_hashtags] + [_tag(h) for h in c.extra_hashtags[:3]])
     mentions = _uniq([_mention(m) for m in mentions_for(rb, c.platform)])
     body = c.caption.strip()
-    first_line = disclosure if disclosure.lower() not in body.lower() else ""
+    if disclosure.startswith("#"):  # a hashtag disclosure goes on the first line only, never mid-caption
+        body = re.sub(rf"(?i)\s*\(?{re.escape(disclosure)}\b\)?", "", body).strip()
+    # The disclosure lives in the caption only (not burned into the video), so it must be the first line:
+    # visible without tapping "more" (Art. 7).
+    first_line = disclosure if not body.lower().startswith(disclosure.lower()) else ""
     if first_line and first_line.lower() in {t.lower() for t in tags}:
         tags = [t for t in tags if t.lower() != first_line.lower()]  # "#ad" once, on the first line
     parts = [p for p in [first_line, body, " ".join(mentions), " ".join(tags)] if p]
@@ -124,7 +128,6 @@ def compliance_checks(*, rb: RulebookData, platform: str, clip: dict, caption: d
         ("approved_source", source_approved, "source video confirmed as campaign-released material"),
         ("quality_control", qc_passed, "clip passed automatic QC"),
         ("duration", min_s - 0.5 <= dur <= max_s + 0.5, f"{dur:.1f}s, allowed {min_s:.0f}–{max_s:.0f}s"),
-        ("disclosure_burned_in", bool(render_meta.get("disclosure")), f"on-screen label: {render_meta.get('disclosure')!r}"),
     ]
     if for_publish:
         checks.append(("publish_rules_confirmed", ok_pub, "; ".join(reasons) or "all publishing rules confirmed"))
@@ -142,7 +145,8 @@ def compliance_checks(*, rb: RulebookData, platform: str, clip: dict, caption: d
             checks += [
                 ("required_hashtags", not missing_tags, f"missing: {', '.join(missing_tags)}" if missing_tags else "all present"),
                 ("required_mentions", not missing_mentions, f"missing: {', '.join(missing_mentions)}" if missing_mentions else "all present"),
-                ("caption_disclosure", disclosure_for(rb).lower() in text, f"caption contains '{disclosure_for(rb)}'"),
+                ("caption_disclosure", disclosure_for(rb).lower() in text.split("\n")[0],
+                 f"first caption line contains '{disclosure_for(rb)}'"),
                 ("caption_length", len(caption["caption"]) <= CAPTION_LIMITS[platform], f"{len(caption['caption'])} chars"),
             ]
             if rb.creator_must_be_recognisable:

@@ -2,8 +2,8 @@
 
 Output: 1080×1920, 9:16, H.264 High (yuv420p), AAC 48 kHz, ≤60 fps, loudness-normalised
 to −14 LUFS, faststart MP4. Burned-in subtitles (ASS via libass) with active-word
-highlight, placed inside the platform-safe area. A small advertising disclosure
-label is burned in at the top (Clip Army Art. 7: visible without scrolling or clicking).
+highlight, placed inside the platform-safe area. The advertising disclosure goes on the
+first caption line, not in the video; it is only burned in at the top when BURN_IN_DISCLOSURE is set.
 
 The renderer is driven by an *edit plan* (JSON) so QC can adjust it and re-render,
 and the user can correct it manually.
