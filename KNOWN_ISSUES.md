@@ -36,3 +36,11 @@ Last updated: 17 December 2026.
 Fixed in the same change: an unclear AI-editing rule or an inferred year blocked all processing; OpenAI "no credit" failed transcription instead of falling back; humor/emotion scores kept every sober podcast moment below the quality bar (0 of 9 selected); the subtitle-sync check paired common words with the wrong occurrence (reported ~2 s offsets on synced clips); QC subtitle corrections always came back empty (free-form dict in a structured output), so clips failed on the same words three times; phrase corrections and double punctuation; mentions that differ per platform were all added everywhere; the disclosure "#ad" appeared twice; the content check flagged the campaign's own required "#ad" as added advertising.
 
 Downloading Whisper models needs `huggingface.co` plus its download hosts (`us.aws.cdn.hf.co`, `cas-bridge.xethub.hf.co`, `cdn-lfs.hf.co`) in restricted networks.
+
+## Virality audit findings (17 December 2026, same episode)
+
+A manual re-read of the whole episode found stronger moments than the first automatic pick (a controversial "is one glass of chocolate milk enough protein?" exchange, "rest is not recovery", a relatable sleep-tracker rant, an honest take on injury-free training). Fixed along the way: on-screen hook text for the first 3 seconds (`hook_text` in the edit plan, from the editor pass or set by hand); the reviewer asked to remove the mandatory "#ad" and to censor speech ("gezeik" → "gedoe"); subtitle-correction keys with punctuation inside never matched; two subtitle lines could show at once; a dangling word from the previous sentence opened clips; a QC retry after a manual edit could reuse an old job key and silently stall; the reviewer (which cannot hear the audio) can no longer fail a clip on subtitles when the measured WER against the re-transcription is 5% or less.
+
+`large-v3-turbo` is now the default local model: on the test episode it transcribed 26 minutes in about 7 minutes on 4 CPU cores with far fewer Dutch errors than `small`.
+
+QC on Sonnet costs about half of Opus but was noticeably less consistent (it flip-flopped on start points and spelling). Opus is the safer default for `qc_review`.

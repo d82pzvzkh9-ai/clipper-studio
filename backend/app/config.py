@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     claude_fast_model: str = "claude-sonnet-5-5"
     openai_api_key: str | None = None
     transcription_provider: str = "openai"  # openai | local
-    local_whisper_model: str = "small"
+    local_whisper_model: str = "large-v3-turbo"
     # Optional OpenCV YuNet face model (.onnx). Falls back to Haar cascades.
     face_model_path: str | None = None
 

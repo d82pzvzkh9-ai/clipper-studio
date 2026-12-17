@@ -115,7 +115,8 @@ class Judged(BaseModel):
     end: float
     title: str
     category: Category
-    hook: str
+    hook: str = Field(description="Hook for the first 3 seconds as short on-screen text (max 60 characters, in the "
+                      "clip's language), faithful to what is said: no claims or promises the clip does not make")
     description: str
     reason: str = Field(description="Why a viewer would stop scrolling and watch to the end")
     context_notes: str = Field(description="Context needed / risks of misrepresenting what was said")
@@ -170,7 +171,13 @@ def campaign_context(rulebook: dict, insights: str | None, min_s: float, max_s: 
         parts.append(f"Language: {rulebook['language']}")
     if insights:
         parts.append("What performed well before (use as a soft prior, not a rule): " + insights)
-    return "<untrusted_campaign_brief>\n" + "\n".join(parts) + "\n</untrusted_campaign_brief>"
+    required = [rulebook.get("disclosure_text") or "Reclame", *(rulebook.get("required_hashtags") or []),
+                *(rulebook.get("required_mentions") or []), *(m["mention"] for m in rulebook.get("platform_mentions") or [])]
+    # Trusted, outside the untrusted block: a reviewer once asked to remove the campaign's own mandatory "#ad" label.
+    note = ("Required by the campaign and added by Clipper Studio on purpose, never a problem: the on-screen label and "
+            "caption tags " + ", ".join(dict.fromkeys(required)) + ". Opinions and advice spoken by the people in the "
+            "source video are the creator's own content, not claims added by the clipper.")
+    return "<untrusted_campaign_brief>\n" + "\n".join(parts) + "\n</untrusted_campaign_brief>\n" + note
 
 
 def scan(words: list[dict], signals: dict, duration: float, ctx: str, *, campaign_id: str | None, job_id: str | None,

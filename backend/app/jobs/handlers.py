@@ -392,7 +392,8 @@ def campaign_select(ctx: JobContext) -> dict:
                 m.status, m.status_reason = "candidate", "Limit of clips reached"
                 continue
             m.status, m.status_reason = "selected", None
-            clip = Clip(campaign_id=cid, source_video_id=m.source_video_id, moment_id=m.id, start=m.start, end=m.end)
+            clip = Clip(campaign_id=cid, source_video_id=m.source_video_id, moment_id=m.id, start=m.start, end=m.end,
+                        edit_plan={"hook_text": hook_title(m.hook)} if hook_title(m.hook) else {})
             db.add(clip)
             db.flush()
             per_src[m.source_video_id] = per_src.get(m.source_video_id, 0) + 1
@@ -421,14 +422,20 @@ def _load_clip_ctx(db, clip_id: str):
     return clip, s, tr, run
 
 
+def hook_title(hook: str | None, max_chars: int = 70) -> str | None:
+    """On-screen hook for the first 3 s, from the editor pass's hook line (quotes and trailing dots removed)."""
+    t = (hook or "").strip().strip('"\'“”‘’').rstrip("…").strip()
+    return t if 0 < len(t) <= max_chars else None
+
+
 def corrected_words(words: list[dict], corrections: dict | None) -> list[dict]:
     """Apply subtitle corrections. Keys may be one word or a phrase ("achter je slaap" -> "acht uur slaap");
     a phrase is replaced in place and keeps the timing of the words it covers."""
     if not corrections:
         return words
     strip = ".,!?;:\"'"
-    rules = sorted(((k.lower().strip(strip).split(), v) for k, v in corrections.items() if k.strip(strip)),
-                   key=lambda r: -len(r[0]))
+    rules = sorted((([t.strip(strip) for t in k.lower().split() if t.strip(strip)], v)
+                    for k, v in corrections.items() if k.strip(strip)), key=lambda r: -len(r[0]))
     keys = [w["w"].lower().strip(strip) for w in words]
     out, i = [], 0
     while i < len(words):
@@ -471,7 +478,7 @@ def clip_render(ctx: JobContext) -> dict:
             keep = plan
             plan = rnd.default_plan(start, end, words, signals, video, info, disclosure=disclosure,
                                     remove_silence=keep.get("remove_silence", True))
-            for k in ("layout", "subtitle_corrections", "emphasis", "version", "subtitle_position", "uppercase"):
+            for k in ("layout", "subtitle_corrections", "emphasis", "version", "subtitle_position", "uppercase", "hook_text"):
                 if k in keep and (k != "layout" or keep.get("layout_forced")):
                     plan[k] = keep[k]
         plan["disclosure"] = disclosure
@@ -555,6 +562,8 @@ def clip_qc(ctx: JobContext) -> dict:
                               after=text_in_range(words, end, end + 20), clip_s=probe(path)["duration"], ctx=ctx_text,
                               campaign_id=campaign_id, job_id=ctx.job_id)
         checks += qc.review_checks(review)
+        if retr:
+            qc.drop_unsupported_corrections(review, checks, retr)
         ok = qc.passed(checks)
         with session_scope() as db:
             rep = QCReport(clip_id=clip_id, render_id=render_id, attempt=attempt, passed=ok,
@@ -591,7 +600,7 @@ def clip_qc(ctx: JobContext) -> dict:
             cl.status = "queued"
             audit(db, "clip.qc_failed", "clip", clip_id, campaign_id=campaign_id, attempt=attempt, checks=failed_names)
             enqueue(db, "clip.render", {"clip_id": clip_id, "rebuild_plan": rebuild or not new_plan.get("layout_forced")},
-                    campaign_id=campaign_id, idempotency_key=f"render:{clip_id}:{attempt + 1}")
+                    campaign_id=campaign_id, idempotency_key=f"render:{clip_id}:{attempt + 1}:{render_id}")
             return {"passed": False, "retrying": True, "failed": failed_names}
     finally:
         shutil.rmtree(work, ignore_errors=True)

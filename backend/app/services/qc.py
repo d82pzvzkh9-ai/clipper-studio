@@ -158,7 +158,9 @@ REVIEW_SYSTEM = """You are an independent quality reviewer for short vertical cl
 Judge only what a viewer would experience. Be strict: a clip only passes if it makes sense on its own,
 includes the full setup and payoff, starts strong, ends naturally, shows the right person, has accurate subtitles,
 keeps the speaker's meaning and respects the campaign restrictions.
-If something fails, propose concrete fixes (seconds to extend/trim, framing, subtitle word corrections)."""
+If something fails, propose concrete fixes (seconds to extend/trim, framing, subtitle word corrections).
+Subtitles must show exactly what is said: only correct words that were mis-heard. Never censor, soften or reword speech
+(swearing and slang stay), because changing someone's words is not allowed."""
 
 
 def ai_review(*, frames: list[bytes], subtitle_text: str, before: str, after: str, clip_s: float, ctx: str,
@@ -175,6 +177,26 @@ def ai_review(*, frames: list[bytes], subtitle_text: str, before: str, after: st
                     "Review the clip."})
     return structured(AIReview, system=REVIEW_SYSTEM, content=content, purpose="qc_review",
                       campaign_id=campaign_id, job_id=job_id, effort="high")
+
+
+def drop_unsupported_corrections(review: AIReview, checks: list[Check], retranscribed: list[dict]) -> None:
+    """Keep the reviewer from rewording speech: a "wrong" phrase that the independent re-transcription of the audio
+    also hears is what was said (live test: 'gezeik' -> 'gedoe' was proposed twice). If every proposed correction is
+    contradicted that way, the reviewer's subtitle complaint becomes a warning instead of a blocking failure."""
+    heard = " " + " ".join(normalize_words(" ".join(w["w"] for w in retranscribed))) + " "
+    proposed = review.fixes.subtitle_corrections
+    kept = [c for c in proposed if f" {' '.join(normalize_words(c.wrong))} " not in heard]
+    review.fixes.subtitle_corrections = kept
+    # The reviewer reads subtitle text but cannot hear the audio; the re-transcription can. When the measured word
+    # error rate is very low, a "subtitles wrong" verdict is a guess and must not fail the clip (live test: the
+    # reviewer flip-flopped between "ten minste" and "tenminste" on a clip with 2% WER).
+    wer_ok = any(ch.name == "subtitle_accuracy" and ch.passed and ch.detail.startswith("WER ")
+                 and int(ch.detail.split()[1].rstrip("%")) <= 5 for ch in checks)
+    if (proposed and not kept) or wer_ok:
+        for ch in checks:
+            if ch.name == "ai_subtitles_ok" and not ch.passed:
+                ch.severity = "warning"
+                ch.detail += " (not confirmed by the audio re-transcription)"
 
 
 def review_checks(r: AIReview) -> list[Check]:

@@ -83,7 +83,11 @@ def select_moment(mid: str, db: Session = Depends(get_db)):
     if existing:
         return ser.clip(existing)
     m.status, m.status_reason = "selected", "Selected by user"
-    c = Clip(campaign_id=m.campaign_id, source_video_id=m.source_video_id, moment_id=m.id, start=m.start, end=m.end)
+    from app.jobs.handlers import hook_title
+
+    hook = hook_title(m.hook)
+    c = Clip(campaign_id=m.campaign_id, source_video_id=m.source_video_id, moment_id=m.id, start=m.start, end=m.end,
+             edit_plan={"hook_text": hook} if hook else {})
     db.add(c)
     db.flush()
     audit(db, "moment.selected_manual", "moment", mid, actor="user", campaign_id=m.campaign_id)
@@ -144,6 +148,7 @@ class ClipEdit(BaseModel):
     emphasis: list[str] | None = None
     subtitle_position: float | None = Field(None, ge=0.5, le=0.8)
     uppercase: bool | None = None
+    hook_text: str | None = Field(None, max_length=80, description="On-screen hook for the first 3 s; empty string removes it")
 
 
 @router.post("/clips/{clip_id}/edit")
@@ -162,7 +167,7 @@ def edit_clip(clip_id: str, body: ClipEdit, db: Session = Depends(get_db)):
         plan["layout"], plan["layout_forced"] = body.layout, True
     if body.remove_silence is not None:
         plan["remove_silence"], rebuild = body.remove_silence, True
-    for k in ("subtitle_corrections", "emphasis", "subtitle_position", "uppercase"):
+    for k in ("subtitle_corrections", "emphasis", "subtitle_position", "uppercase", "hook_text"):
         v = getattr(body, k)
         if v is not None:
             plan[k] = v
