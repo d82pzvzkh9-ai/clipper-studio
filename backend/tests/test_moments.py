@@ -1,3 +1,5 @@
+import json
+
 from app.services import moments as mom
 
 
@@ -36,3 +38,39 @@ def test_overall_and_duration_range():
     assert mom.overall_score(scores) == 8
     assert mom.duration_range({}, ["tiktok", "youtube"]) == (15.0, 60.0)
     assert mom.duration_range({"max_duration_s": 240}, ["instagram"]) == (15.0, 180.0)
+
+
+def test_humor_and_emotion_only_count_when_they_help():
+    # Sober, useful podcast moment: not funny, but a strong hook and clear.
+    sober = {"hook": 7, "humor": 1, "retention": 7, "entertainment": 6, "unexpectedness": 7, "context_clarity": 8,
+             "visual_interest": 5, "emotional_impact": 4, "campaign_suitability": 8}
+    assert mom.overall_score(sober) >= mom.MIN_OVERALL
+    funny = {**sober, "humor": 9}
+    assert mom.overall_score(funny) > mom.overall_score(sober)
+
+
+def test_subtitle_corrections_handle_words_and_phrases():
+    from app.jobs.handlers import corrected_words
+
+    words = [{"w": w, "s": i, "e": i + 0.5} for i, w in enumerate(["Je", "hebt", "achter", "je", "slaap", "nodig,", "p's."])]
+    out = corrected_words(words, {"achter je slaap": "acht uur slaap", "p's": "pees"})
+    assert [w["w"] for w in out] == ["Je", "hebt", "acht uur slaap", "nodig,", "pees."]
+    assert out[2]["s"] == 2 and out[2]["e"] == 4.5
+
+
+def test_qc_fix_schema_has_no_free_form_dict():
+    # Structured outputs need fixed keys; a dict[str, str] field always came back empty.
+    from app.services.qc import Fixes, apply_fixes
+
+    schema = json.dumps(Fixes.model_json_schema())
+    assert '"additionalProperties": {"type": "string"}' not in schema
+    f = Fixes(subtitle_corrections=[{"wrong": "treint", "correct": "traint"}])
+    _, _, plan = apply_fixes({}, f, clip_start=10, clip_end=40, words=[], source_duration=100)
+    assert plan["subtitle_corrections"] == {"treint": "traint"}
+
+
+def test_subtitle_correction_does_not_double_punctuation():
+    from app.jobs.handlers import corrected_words
+
+    words = [{"w": "zou", "s": 0, "e": 0.3}, {"w": "nemen?", "s": 0.3, "e": 0.6}]
+    assert corrected_words(words, {"zou nemen": "zout nemen?"})[0]["w"] == "zout nemen?"

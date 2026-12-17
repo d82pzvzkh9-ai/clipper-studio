@@ -25,7 +25,7 @@ def fake_structured(output, *, system, content, purpose, campaign_id=None, job_i
         return rbm.RulebookExtraction(
             campaign_name="Sportpoeder Podcast", campaign_id="SP-2026", brand_or_creator="Sportpoeder",
             approved_source_material=["Aangeleverde podcastafleveringen"], allowed_platforms=["tiktok", "instagram"],
-            required_hashtags=["#sportpoeder"], required_mentions=["@sportpoeder"], caption_requirements=[],
+            required_hashtags=["#sportpoeder"], required_mentions=["@sportpoeder"], platform_mentions=[], caption_requirements=[],
             disclosure_text="Reclame voor Sportpoeder", min_duration_s=10, max_duration_s=60, content_restrictions=[],
             ai_editing_permission="allowed", ai_editing_notes="AI-bewerking toegestaan", start_date="2026-12-01",
             end_date="2027-01-31", publication_restrictions=[], special_instructions=[], creator_must_be_recognisable=True,

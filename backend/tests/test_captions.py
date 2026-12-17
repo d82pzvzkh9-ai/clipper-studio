@@ -35,3 +35,24 @@ def test_compliance_catches_problems():
     failed = {n for n, c in checks.items() if not c["passed"]}
     assert {"platform_allowed", "approved_source", "campaign_window", "joined_campaign", "required_hashtags",
             "required_mentions", "caption_disclosure"} <= failed
+
+
+def test_platform_specific_mentions_and_single_ad():
+    # Live test (Sportpoeder): @tussendeset only on TikTok, @sportpoeder.podcast only on Instagram/YouTube,
+    # and "#ad" appeared twice (disclosure line + hashtag).
+    from app.services.captions import PlatformCaption, assemble, compliance_checks
+    from app.services.rulebook import PlatformMention, RulebookData
+
+    rb = RulebookData(campaign_name="Sportpoeder Podcast", required_hashtags=["#ad"], disclosure_text="#ad",
+                      allowed_platforms=["tiktok", "instagram"],
+                      platform_mentions=[PlatformMention(platform="tiktok", mention="@tussendeset"),
+                                         PlatformMention(platform="instagram", mention="@sportpoeder.podcast")])
+    tt = assemble(PlatformCaption(platform="tiktok", caption="Rust is geen herstel"), rb)
+    ig = assemble(PlatformCaption(platform="instagram", caption="Rust is geen herstel"), rb)
+    assert "@tussendeset" in tt["caption"] and "@sportpoeder.podcast" not in tt["caption"]
+    assert "@sportpoeder.podcast" in ig["caption"] and "@tussendeset" not in ig["caption"]
+    assert tt["caption"].lower().count("#ad") == 1
+    checks = {c["name"]: c for c in compliance_checks(rb=rb, platform="tiktok", clip={"start": 0, "end": 30},
+                                                      caption=tt, render_meta={"duration": 30, "disclosure": "#ad"},
+                                                      campaign={}, source_approved=True, qc_passed=True)}
+    assert checks["required_hashtags"]["passed"] and checks["required_mentions"]["passed"]

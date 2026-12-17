@@ -17,6 +17,7 @@ export type RuleField = { status: string; evidence: string | null; note: string 
 export type RulebookData = {
   campaign_name: string | null; campaign_id: string | null; brand_or_creator: string | null;
   approved_source_material: string[]; allowed_platforms: string[]; required_hashtags: string[]; required_mentions: string[];
+  platform_mentions?: { platform: string; mention: string }[];
   caption_requirements: string[]; disclosure_text: string | null; min_duration_s: number | null; max_duration_s: number | null;
   content_restrictions: string[]; ai_editing_permission: string; ai_editing_notes: string | null; start_date: string | null;
   end_date: string | null; publication_restrictions: string[]; special_instructions: string[];

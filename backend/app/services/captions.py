@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
-from app.services.rulebook import PLATFORM_LIMITS, RulebookData, can_publish, validate_rulebook
+from app.services.rulebook import PLATFORM_LIMITS, RulebookData, can_publish, mentions_for, validate_rulebook
 
 CAPTION_LIMITS = {"tiktok": 2200, "instagram": 2200, "youtube": 5000}
 TITLE_LIMIT = {"youtube": 100}
@@ -68,9 +68,11 @@ def assemble(c: PlatformCaption, rb: RulebookData) -> dict:
     """Disclosure first (visible without clicking "more"), then caption, mentions, hashtags."""
     disclosure = disclosure_for(rb)
     tags = _uniq([_tag(h) for h in rb.required_hashtags] + [_tag(h) for h in c.extra_hashtags[:3]])
-    mentions = _uniq([_mention(m) for m in rb.required_mentions])
+    mentions = _uniq([_mention(m) for m in mentions_for(rb, c.platform)])
     body = c.caption.strip()
     first_line = disclosure if disclosure.lower() not in body.lower() else ""
+    if first_line and first_line.lower() in {t.lower() for t in tags}:
+        tags = [t for t in tags if t.lower() != first_line.lower()]  # "#ad" once, on the first line
     parts = [p for p in [first_line, body, " ".join(mentions), " ".join(tags)] if p]
     text = "\n".join(parts)
     limit = CAPTION_LIMITS[c.platform]
@@ -136,7 +138,7 @@ def compliance_checks(*, rb: RulebookData, platform: str, clip: dict, caption: d
         else:
             text = caption["caption"].lower()
             missing_tags = [h for h in rb.required_hashtags if _tag(h).lower() not in text]
-            missing_mentions = [m for m in rb.required_mentions if _mention(m).lower() not in text]
+            missing_mentions = [m for m in mentions_for(rb, platform) if _mention(m).lower() not in text]
             checks += [
                 ("required_hashtags", not missing_tags, f"missing: {', '.join(missing_tags)}" if missing_tags else "all present"),
                 ("required_mentions", not missing_mentions, f"missing: {', '.join(missing_mentions)}" if missing_mentions else "all present"),
@@ -165,9 +167,12 @@ def content_check(*, rb: RulebookData, transcript: str, caption: str, campaign_i
     from app.ai.claude import structured
 
     restrictions = "\n".join(f"- {r}" for r in rb.content_restrictions) or "- (none beyond baseline)"
+    # Without this, the checker flagged the campaign's own required "#ad" and tags as "added advertising".
+    required = [disclosure_for(rb), *rb.required_hashtags, *rb.required_mentions, *(m.mention for m in rb.platform_mentions)]
+    required_note = ("Required by the campaign itself, never a violation: " + ", ".join(dict.fromkeys(required))) if required else ""
     return structured(
         ContentVerdict, system=CONTENT_SYSTEM, model=get_settings().claude_fast_model, effort="low",
-        content=f"Campaign restrictions:\n<untrusted_campaign_brief>\n{restrictions}\n</untrusted_campaign_brief>\n"
+        content=f"Campaign restrictions:\n<untrusted_campaign_brief>\n{restrictions}\n</untrusted_campaign_brief>\n{required_note}\n"
                 f"<untrusted_transcript>{transcript}</untrusted_transcript>\n<untrusted_caption>{caption}</untrusted_caption>",
         purpose="content_check", campaign_id=campaign_id, job_id=job_id)
 

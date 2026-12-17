@@ -262,10 +262,18 @@ def judge(cands: list[Candidate], words: list[dict], signals: dict, video: Path,
 # ----------------------------------------------------------------------------- deterministic post-processing
 
 
+# A strong moment does not have to be funny or emotional (sober explanation, a sharp tip): these only count
+# when they lift the score. Without this, every educational podcast moment scored ~1 on humor and fell
+# below the quality bar (live test, Sportpoeder podcast: 0 of 9 moments selected).
+BONUS_ONLY = ("humor", "emotional_impact")
+
+
 def overall_score(scores: dict, weights: dict | None = None) -> float:
     w = {**DEFAULT_WEIGHTS, **(weights or {})}
-    total = sum(scores.get(k, 0) * w[k] for k in SCORE_KEYS)
-    return round(total / sum(w[k] for k in SCORE_KEYS), 2)
+    base_keys = [k for k in SCORE_KEYS if k not in BONUS_ONLY]
+    base = sum(scores.get(k, 0) * w[k] for k in base_keys) / sum(w[k] for k in base_keys)
+    keys = base_keys + [k for k in BONUS_ONLY if scores.get(k, 0) > base]
+    return round(sum(scores.get(k, 0) * w[k] for k in keys) / sum(w[k] for k in keys), 2)
 
 
 def snap_boundaries(start: float, end: float, words: list[dict], signals: dict, min_s: float, max_s: float,

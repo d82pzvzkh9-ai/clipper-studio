@@ -56,7 +56,7 @@ def test_hashtags_not_stated_blocks_publishing():
 def test_extraction_conversion_never_invents():
     x = RulebookExtraction(
         campaign_name="X", campaign_id=None, brand_or_creator=None, approved_source_material=[], allowed_platforms=["tiktok"],
-        required_hashtags=[], required_mentions=[], caption_requirements=[], disclosure_text=None, min_duration_s=None,
+        required_hashtags=[], required_mentions=[], platform_mentions=[], caption_requirements=[], disclosure_text=None, min_duration_s=None,
         max_duration_s=None, content_restrictions=[], ai_editing_permission="unknown", ai_editing_notes=None,
         start_date="2026-13-45", end_date=None, publication_restrictions=[], special_instructions=[],
         creator_must_be_recognisable=True, language="nl", pay_per_1000_views_eur=2.0, max_payout_per_clip_eur=None,
@@ -66,3 +66,26 @@ def test_extraction_conversion_never_invents():
     assert rb.fields["required_hashtags"].status == "not_stated"
     assert rb.fields["allowed_platforms"].status == "stated"
     assert rulebook_status(validate_rulebook(rb)) == "blocked"  # no approved source material
+
+
+def test_unclear_ai_permission_blocks_publishing_only():
+    # Live test: "only AI voices/images are forbidden" came back as unclear and stopped all processing.
+    rb = full_rb(ai_editing_permission="unknown")
+    rb.fields["ai_editing_permission"] = RuleField(status="unclear", note="only AI voices/images mentioned")
+    issues = validate_rulebook(rb)
+    assert rulebook_status(issues) == "valid"
+    assert not can_publish(rb, issues)[0]
+
+
+def test_unclear_start_date_is_only_a_warning():
+    rb = full_rb()
+    rb.fields["start_date"] = RuleField(status="unclear", note="year inferred")
+    issues = validate_rulebook(rb)
+    assert rulebook_status(issues) == "valid"
+    assert any(i.field == "start_date" and i.severity == "warning" for i in issues)
+
+
+def test_unclear_duration_still_blocks():
+    rb = full_rb()
+    rb.fields["max_duration_s"] = RuleField(status="unclear", note="?")
+    assert rulebook_status(validate_rulebook(rb)) == "blocked"

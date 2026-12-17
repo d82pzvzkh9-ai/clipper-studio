@@ -68,6 +68,16 @@ def wer(ref: list[str], hyp: list[str]) -> float:
     return d[-1] / len(ref)
 
 
+def sync_offsets(words_out: list[dict], retranscribed: list[dict]) -> list[float]:
+    import difflib
+
+    a = [" ".join(normalize_words(w["w"])) for w in words_out]
+    b = [" ".join(normalize_words(w["w"])) for w in retranscribed]
+    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    return [abs(retranscribed[blk.b + k]["s"] - words_out[blk.a + k]["s"])
+            for blk in sm.get_matching_blocks() for k in range(blk.size) if a[blk.a + k]]
+
+
 def subtitle_checks(words_out: list[dict], duration: float, retranscribed: list[dict] | None) -> list[Check]:
     checks = []
     if not words_out:
@@ -81,17 +91,10 @@ def subtitle_checks(words_out: list[dict], duration: float, retranscribed: list[
         rate = wer(ref, hyp)
         checks.append(Check(name="subtitle_accuracy", passed=rate <= 0.25,
                             detail=f"WER {rate:.0%} vs independent re-transcription of the rendered audio"))
-        # sync: compare start times of matching words
-        offsets = []
-        j = 0
-        for w in words_out:
-            nw = normalize_words(w["w"])
-            while j < len(retranscribed) and normalize_words(retranscribed[j]["w"]) != nw and j < len(retranscribed) - 1:
-                if retranscribed[j]["s"] > w["s"] + 2:
-                    break
-                j += 1
-            if j < len(retranscribed) and normalize_words(retranscribed[j]["w"]) == nw:
-                offsets.append(abs(retranscribed[j]["s"] - w["s"]))
+        # sync: align the two word sequences (difflib) and compare start times of words that match in order.
+        # A greedy forward scan paired common words ("de", "het") with the wrong occurrence and reported
+        # offsets of ~2 s on perfectly synced clips.
+        offsets = sync_offsets(words_out, retranscribed)
         if offsets:
             offsets.sort()
             med = offsets[len(offsets) // 2]
@@ -115,6 +118,13 @@ def visibility_check(path: Path, layout: str, source_face_coverage: float | None
 # ----------------------------------------------------------------------------- AI review
 
 
+class SubtitleCorrection(BaseModel):
+    # A list of pairs, not dict[str, str]: structured outputs cannot express free-form keys, so a dict always came
+    # back empty and clips kept failing QC on the same subtitle errors (live test, Dec 2026).
+    wrong: str = Field(description="Word or short phrase exactly as it appears in the subtitles")
+    correct: str = Field(description="What the speaker actually says")
+
+
 class Fixes(BaseModel):
     extend_start_s: float = Field(0, description="Seconds to start earlier (needed context/setup). 0 if fine.")
     extend_end_s: float = Field(0, description="Seconds to end later (payoff/reaction cut off). 0 if fine.")
@@ -122,7 +132,10 @@ class Fixes(BaseModel):
     trim_end_s: float = Field(0, description="Seconds to end earlier (drags on). 0 if fine.")
     layout: str | None = Field(None, description="'track' (follow speaker) or 'fit' (whole frame) if framing is wrong")
     keep_silences: bool = Field(False, description="True if removed pauses hurt comedic timing")
-    subtitle_corrections: dict[str, str] = Field(default_factory=dict, description="wrong word -> correct word")
+    subtitle_corrections: list[SubtitleCorrection] = Field(
+        default_factory=list, description="Every subtitle mistake you noticed, as wrong -> correct pairs")
+
+
 
 
 class AIReview(BaseModel):
@@ -198,7 +211,7 @@ def apply_fixes(plan: dict, fixes: Fixes, *, clip_start: float, clip_end: float,
         new["remove_silence"] = False
     if fixes.subtitle_corrections:
         corr = dict(new.get("subtitle_corrections") or {})
-        corr.update(fixes.subtitle_corrections)
+        corr.update({c.wrong.strip(): c.correct.strip() for c in fixes.subtitle_corrections if c.wrong.strip()})
         new["subtitle_corrections"] = corr
     new["version"] = int(plan.get("version", 1)) + 1
     return start, end, new

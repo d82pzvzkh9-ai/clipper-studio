@@ -400,6 +400,11 @@ def campaign_select(ctx: JobContext) -> dict:
             created += 1
             audit(db, "moment.selected", "moment", m.id, campaign_id=cid, overall=m.overall, rank=rank)
             enqueue(db, "clip.render", {"clip_id": clip.id}, campaign_id=cid, idempotency_key=f"render:{clip.id}:1")
+        if created == 0 and selected_count == 0 and moments:
+            best = max((m.overall for m in moments if m.status == "candidate"), default=None)
+            notify(db, "warning", "No moment reached the quality bar",
+                   f"{len(moments)} moments found, best score {best} (bar {min_overall}). Lower 'min_overall' in the "
+                   "campaign settings or pick a moment by hand on the Moments page.", campaign_id=cid)
     return {"clips_created": created}
 
 
@@ -417,17 +422,28 @@ def _load_clip_ctx(db, clip_id: str):
 
 
 def corrected_words(words: list[dict], corrections: dict | None) -> list[dict]:
+    """Apply subtitle corrections. Keys may be one word or a phrase ("achter je slaap" -> "acht uur slaap");
+    a phrase is replaced in place and keeps the timing of the words it covers."""
     if not corrections:
         return words
-    low = {k.lower(): v for k, v in corrections.items()}
-    out = []
-    for w in words:
-        key = w["w"].lower().strip(".,!?;:")
-        if key in low:
-            punct = w["w"][len(w["w"].rstrip(".,!?;:")):]
-            out.append({**w, "w": low[key] + punct})
+    strip = ".,!?;:\"'"
+    rules = sorted(((k.lower().strip(strip).split(), v) for k, v in corrections.items() if k.strip(strip)),
+                   key=lambda r: -len(r[0]))
+    keys = [w["w"].lower().strip(strip) for w in words]
+    out, i = [], 0
+    while i < len(words):
+        for toks, repl in rules:
+            if keys[i:i + len(toks)] == toks:
+                last = words[i + len(toks) - 1]
+                punct = last["w"][len(last["w"].rstrip(strip)):]
+                # keep the original punctuation unless the correction already brings its own ("nemen?" + "?" -> "??")
+                text = repl if repl.rstrip(strip) != repl else repl + punct
+                out.append({**words[i], "w": text, "e": last["e"]})
+                i += len(toks)
+                break
         else:
-            out.append(w)
+            out.append(words[i])
+            i += 1
     return out
 
 
@@ -554,7 +570,10 @@ def clip_qc(ctx: JobContext) -> dict:
                 enqueue(db, "clip.captions", {"clip_id": clip_id}, campaign_id=campaign_id, idempotency_key=f"captions:{clip_id}")
                 return {"passed": True}
             failed_names = [ch.name for ch in checks if not ch.passed and ch.severity == "blocking"]
-            if attempt >= qc.MAX_ATTEMPTS:
+            # One extra round when the only problem left is subtitle words the reviewer has already corrected:
+            # that re-render is cheap and nearly always passes (live test: two good clips failed on this alone).
+            subtitle_only = failed_names == ["ai_subtitles_ok"] and bool(review.fixes.subtitle_corrections)
+            if attempt >= qc.MAX_ATTEMPTS + (1 if subtitle_only else 0):
                 cl.status = "failed"
                 cl.failure_reason = f"Failed QC after {attempt} attempts: {', '.join(failed_names)}. {review.verdict}"
                 audit(db, "clip.failed", "clip", clip_id, campaign_id=campaign_id, checks=failed_names)

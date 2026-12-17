@@ -33,8 +33,29 @@ def transcribe(video: Path, work: Path, *, provider: str | None = None, language
     if provider == "openai" and not get_settings().openai_api_key:
         provider = "local"
     if provider == "openai":
-        return _openai(video, work, language=language, progress=progress)
+        try:
+            return _openai(video, work, language=language, progress=progress)
+        except Exception as e:  # noqa: BLE001
+            if not _is_quota_error(e):
+                raise
+            # Out of OpenAI credit: transcribe locally instead of failing the whole source.
+            import logging
+
+            logging.getLogger("clipper").warning("OpenAI has no credit left; falling back to local Whisper.")
+            try:
+                return _local(video, work, language=language, progress=progress), 0.0
+            except Exception as le:  # noqa: BLE001
+                from app.jobs.queue import BlockedError
+
+                raise BlockedError("OpenAI account has no credit left and local Whisper is unavailable "
+                                   f"({le}). Add OpenAI credit or set TRANSCRIPTION_PROVIDER=local.") from e
     return _local(video, work, language=language, progress=progress), 0.0
+
+
+def _is_quota_error(e: Exception) -> bool:
+    """True for OpenAI 'insufficient_quota' (no credit), which retrying never fixes."""
+    text = str(e).lower()
+    return getattr(e, "code", None) == "insufficient_quota" or "insufficient_quota" in text or "no credits remaining" in text
 
 
 def _openai(video: Path, work: Path, *, language: str | None, progress) -> tuple[dict, float]:
