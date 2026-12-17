@@ -46,6 +46,7 @@ def schedule_periodic() -> None:
         enqueue(db, "maintenance.publication_status", idempotency_key=f"pubstatus:{hour}", priority=150)
         enqueue(db, "maintenance.rules_refresh", idempotency_key=f"rules:{day}", priority=200)
         enqueue(db, "maintenance.retention", idempotency_key=f"retention:{day}", priority=250)
+        enqueue(db, "maintenance.growth_analyze", idempotency_key=f"growth:{day}", priority=250)
 
 
 def main() -> None:

@@ -80,7 +80,8 @@ def caption(c: Caption) -> dict:
 def publication(p: Publication, **extra) -> dict:
     return {"id": p.id, "clip_id": p.clip_id, "platform": p.platform, "social_account_id": p.social_account_id,
             "status": p.status, "mode": p.mode, "external_id": p.external_id, "url": p.url, "error": p.error,
-            "published_at": _v(p.published_at), "package_key": p.package_key, "created_at": _v(p.created_at), **extra}
+            "published_at": _v(p.published_at), "package_key": p.package_key, "created_at": _v(p.created_at),
+            "scheduled_for": _v(p.scheduled_for), "growth": p.growth or {}, **extra}
 
 
 def account(a: SocialAccount) -> dict:

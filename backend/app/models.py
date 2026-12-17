@@ -175,6 +175,7 @@ class Moment(TimestampMixin, Base):
     description: Mapped[str] = mapped_column(Text)
     reason: Mapped[str] = mapped_column(Text)
     hook: Mapped[str | None] = mapped_column(Text)
+    hook_type: Mapped[str | None] = mapped_column(String(40))  # ID from app.growth.hooks
     context_notes: Mapped[str | None] = mapped_column(Text)
     scores: Mapped[dict] = mapped_column(JSONType, default=dict)
     overall: Mapped[float] = mapped_column(Float, default=0)
@@ -307,6 +308,10 @@ class Publication(TimestampMixin, Base):
     error: Mapped[str | None] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     package_key: Mapped[str | None] = mapped_column(Text)
+    # Growth Engine: planned posting moment (UTC) and features used for learning
+    # (window, local weekday/hour, explore flag, experiment arms, manual flag).
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    growth: Mapped[dict] = mapped_column(JSONType, default=dict)
 
 
 class MetricSnapshot(Base):
@@ -323,6 +328,21 @@ class MetricSnapshot(Base):
     avg_watch_seconds: Mapped[float | None] = mapped_column(Float)
     completion_rate: Mapped[float | None] = mapped_column(Float)
     extra: Mapped[dict] = mapped_column(JSONType, default=dict)
+    source: Mapped[str] = mapped_column(String(20), default="api")  # api | manual
+
+
+class GrowthDecision(TimestampMixin, Base):
+    """A strategy change proposed by the growth optimizer, with the evidence behind it."""
+
+    __tablename__ = "growth_decisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    kind: Mapped[str] = mapped_column(String(40))  # schedule_window | hook_prior | duration
+    platform: Mapped[str | None] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="proposed")  # proposed | applied | rejected
+    summary: Mapped[str] = mapped_column(Text, default="")
+    change: Mapped[dict] = mapped_column(JSONType, default=dict)
+    evidence: Mapped[dict] = mapped_column(JSONType, default=dict)
 
 
 # --------------------------------------------------------------------------- operations

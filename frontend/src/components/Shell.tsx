@@ -15,6 +15,7 @@ const NAV = [
   { href: "/moments", label: "Selected Moments", icon: "◆" },
   { href: "/clips", label: "Generated Clips", icon: "▤" },
   { href: "/publishing", label: "Publishing", icon: "↗" },
+  { href: "/growth", label: "Growth Engine", icon: "↑" },
   { href: "/analytics", label: "Analytics", icon: "▲" },
   { href: "/rulebooks", label: "Campaign Rulebooks", icon: "§" },
   { href: "/settings", label: "Settings", icon: "⚙" },

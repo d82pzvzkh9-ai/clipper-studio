@@ -20,6 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
+from app.growth.hooks import prompt_block as hook_prompt_block
 from app.services.signals import summarize_window
 
 SCORE_KEYS = ["hook", "entertainment", "humor", "unexpectedness", "emotional_impact", "context_clarity",
@@ -122,6 +123,7 @@ class Judged(BaseModel):
     standalone: bool = Field(description="Makes sense without watching the original")
     meaning_preserved: bool = Field(description="Cutting here does not change the meaning of what was said")
     speakers: str = Field(description="Who speaks and who reacts, as far as can be told")
+    hook_type: str = Field("other", description="Hook library ID that dominates the first 3 seconds")
     scores: Scores
     reject_reason: str | None = None
 
@@ -154,10 +156,13 @@ hook (first 2 seconds), entertainment, humor (1 if not meant to be funny), unexp
 context_clarity (understandable with zero context), visual_interest (what is on screen), retention (would people watch to the end),
 campaign_suitability (fits the campaign brief and restrictions).
 Reject candidates that need missing context, misrepresent the speaker, break the campaign restrictions,
-or are weak. Never extend a clip to include unrelated material."""
+or are weak. Never extend a clip to include unrelated material.
+
+""" + hook_prompt_block()
 
 
-def campaign_context(rulebook: dict, insights: str | None, min_s: float, max_s: float) -> str:
+def campaign_context(rulebook: dict, insights: str | None, min_s: float, max_s: float,
+                     growth_hint: str | None = None) -> str:
     parts = [
         f"Campaign: {rulebook.get('campaign_name') or '?'} — brand/creator: {rulebook.get('brand_or_creator') or '?'}",
         f"Clip duration: {min_s:.0f}–{max_s:.0f} seconds.",
@@ -170,6 +175,8 @@ def campaign_context(rulebook: dict, insights: str | None, min_s: float, max_s: 
         parts.append(f"Language: {rulebook['language']}")
     if insights:
         parts.append("What performed well before (use as a soft prior, not a rule): " + insights)
+    if growth_hint:
+        parts.append("Measured on our own accounts (soft prior, never a reason to misrepresent a moment): " + growth_hint)
     return "<untrusted_campaign_brief>\n" + "\n".join(parts) + "\n</untrusted_campaign_brief>"
 
 

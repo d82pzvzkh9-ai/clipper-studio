@@ -48,6 +48,15 @@
 With enough data it correlates each score dimension with performance and nudges the scoring weights (bounded ±40%), and adds a
 small bonus or penalty per moment category. Both are stored per campaign and globally and are used by the next analysis.
 
+## Growth Engine
+
+`app/growth/` decides when and how often to post and learns from results (design: `docs/growth/GROWTH_ENGINE_TECHNICAL_PLAN.md`).
+`scheduler.reserve()` puts a publication in status `scheduled` at the next free slot (local time zone, daily cap, minimum gap,
+user availability minus the Clip Army submission window, campaign end) and the publish job is delayed until then.
+`analytics.rows()` compares posts at fixed ages; `stats` gives per-option probabilities; `analyst` writes `growth:insights`;
+`optimizer` writes `growth:priors` (fed into the moment prompt) and `growth_decisions` (schedule changes, applied by the user
+or automatically when enabled). Daily job: `maintenance.growth_analyze`. API: `/api/growth/*`.
+
 ## Publishing safety
 
 - Manual publishing needs a click and a confirmation in the dashboard; automatic publishing is off by default per campaign.

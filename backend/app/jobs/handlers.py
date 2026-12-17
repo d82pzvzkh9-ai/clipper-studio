@@ -19,6 +19,10 @@ from sqlalchemy import delete, select
 from app.config import get_settings
 from app.db import session_scope
 from app.events import audit, log, notify
+from app.growth import config as growth_cfg
+from app.growth import hooks as growth_hooks
+from app.growth import optimizer as growth_opt
+from app.growth import scheduler as growth_sched
 from app.jobs.queue import BlockedError, JobContext, PermanentError, RetryLater, enqueue, handler
 from app.models import (AnalysisRun, Campaign, Caption, Clip, ClipRender, ComplianceReport, MetricSnapshot, Moment,
                         Publication, QCReport, RuleSource, SocialAccount, SourceVideo, Transcript)
@@ -301,7 +305,10 @@ def source_analyze(ctx: JobContext) -> dict:
             with session_scope() as db:  # checkpoint: survives a crash in the AI stage
                 db.get(AnalysisRun, run_id).signals = signals
         min_s, max_s = mom.duration_range(rb.model_dump(mode="json"), platforms)
-        ctx_text = mom.campaign_context(rb.model_dump(mode="json"), learning.get("insights"), min_s, max_s)
+        with session_scope() as db:
+            growth_hint = growth_opt.prompt_hint(db)
+            hook_bonus = growth_opt.get_priors(db).get("hook_bonus") or {}
+        ctx_text = mom.campaign_context(rb.model_dump(mode="json"), learning.get("insights"), min_s, max_s, growth_hint)
         ctx.progress(0.25, "Finding moments")
         cands, summaries = mom.scan(words, signals, duration, ctx_text, campaign_id=cid, job_id=ctx.job_id,
                                     progress=lambda f: ctx.progress(0.25 + 0.35 * f, "Finding moments"))
@@ -321,7 +328,9 @@ def source_analyze(ctx: JobContext) -> dict:
             for jd in judged:
                 start, end = mom.snap_boundaries(jd.start, jd.end, words, signals, min_s, max_s, duration)
                 scores = jd.scores.model_dump()
-                overall = round(min(10, mom.overall_score(scores, weights) + bonus.get(jd.category, 0) * 0.5), 2)
+                hook_type = growth_hooks.normalise(jd.hook_type)
+                overall = round(min(10, mom.overall_score(scores, weights) + bonus.get(jd.category, 0) * 0.5
+                                    + hook_bonus.get(hook_type, 0)), 2)
                 status, reason = "candidate", None
                 if not jd.keep:
                     status, reason = "rejected", jd.reject_reason or "Rejected by editor pass"
@@ -331,7 +340,7 @@ def source_analyze(ctx: JobContext) -> dict:
                     status, reason = "rejected", "Low context clarity or campaign suitability"
                 db.add(Moment(campaign_id=cid, source_video_id=sid, analysis_run_id=run_id, start=start, end=end,
                               title=jd.title[:300], category=jd.category, transcript=text_in_range(words, start, end),
-                              description=jd.description, reason=jd.reason, hook=jd.hook,
+                              description=jd.description, reason=jd.reason, hook=jd.hook, hook_type=hook_type,
                               context_notes=f"{jd.context_notes} | Speakers: {jd.speakers}", scores=scores,
                               overall=overall, status=status, status_reason=reason))
                 n += 1
@@ -657,8 +666,18 @@ def clip_compliance(ctx: JobContext) -> dict:
             if auto:
                 acc_id = ((c.settings or {}).get("accounts") or {}).get(p)
                 if acc_id:
+                    delay = 0.0
+                    if growth_cfg.get_config(db)["scheduler_enabled"]:
+                        pub = growth_sched.reserve(db, clip_id, p, mode=mode, account_id=acc_id)
+                        if pub is None:
+                            notify(db, "warning", f"No {p} posting slot available",
+                                   "Daily caps are full for the next two weeks or the campaign ends first.",
+                                   campaign_id=c.id, link=f"/clips/{clip_id}")
+                            continue
+                        if pub.scheduled_for:
+                            delay = max(0.0, (pub.scheduled_for - datetime.now(timezone.utc)).total_seconds())
                     enqueue(db, "publish.start", {"clip_id": clip_id, "platform": p, "account_id": acc_id, "mode": mode},
-                            campaign_id=c.id, idempotency_key=f"publish:{clip_id}:{p}:{acc_id}")
+                            campaign_id=c.id, idempotency_key=f"publish:{clip_id}:{p}:{acc_id}", delay_seconds=delay)
                     queued.append(p)
         blocked = {p: [ch["name"] for ch in chs if not ch["passed"]] for p, chs in results.items()}
         return {"status": clip.compliance_status, "blocked": blocked, "publish_queued": queued}
@@ -681,6 +700,10 @@ def publish_start(ctx: JobContext) -> dict:
         pub = db.scalar(select(Publication).where(Publication.idempotency_key == idem))
         if pub and pub.status in {"uploading", "processing", "published", "draft_ready"}:
             return {"skipped": f"publication already {pub.status}"}
+        if pub and pub.status == "scheduled" and pub.scheduled_for:
+            wait = (pub.scheduled_for - datetime.now(timezone.utc)).total_seconds()
+            if wait > 60:  # rescheduled after the job was queued
+                raise RetryLater(wait, f"scheduled for {pub.scheduled_for.isoformat()}")
         # Fresh gate right before publishing (rules may have changed since compliance ran)
         results = run_compliance(db, clip_id, job_id=ctx.job_id, use_ai=False)
         failed = [ch for ch in results.get(platform, [{"name": "platform", "passed": False, "detail": "not allowed"}])
@@ -877,6 +900,13 @@ def metrics_poll(ctx: JobContext) -> dict:
         for cid in campaigns | {None}:
             save_learning(db, cid, learn(db, cid))
     return {"snapshots": done, "errors": errors}
+
+
+@handler("maintenance.growth_analyze")
+def growth_analyze(ctx: JobContext) -> dict:
+    """Daily: analyst report, hook/duration priors for the moment finder, schedule proposals."""
+    with session_scope() as db:
+        return growth_opt.run(db, use_ai=bool(get_settings().anthropic_api_key))
 
 
 @handler("maintenance.retention")
