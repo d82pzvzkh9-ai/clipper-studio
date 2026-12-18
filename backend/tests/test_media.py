@@ -65,7 +65,7 @@ def test_segments_and_mapping():
 
 def test_crop_expression_is_valid_math():
     expr = rnd.crop_x_expr([[0, 0.3], [2.0, 0.35], [4.0, 0.8]], 1920, 606)
-    assert expr.count("if(") >= 3
+    assert expr.count("if(") == 2 and "cos" not in expr
 
 
 def test_ass_highlight_and_safe_area():

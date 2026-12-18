@@ -66,14 +66,33 @@ def output_duration(segments: list[list[float]]) -> float:
     return sum(e - s for s, e in segments)
 
 
+def shot_cuts(src: Path, start: float, duration: float, *, threshold: float = 0.3) -> list[float]:
+    """Exact camera cuts (source time) between start and start+duration, at full frame rate."""
+    import subprocess
+
+    cmd = ["ffmpeg", "-v", "info", "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(src), "-an",
+           "-vf", f"scale=160:-2,select='gt(scene,{threshold})',showinfo", "-f", "null", "-"]
+    out = subprocess.run(cmd, capture_output=True, text=True).stderr
+    cuts = [start + float(m) for m in re.findall(r"pts_time:([0-9.]+)", out)]
+    return [round(c, 3) for c in cuts if 0.05 < c - start < duration - 0.02]
+
+
 def track_subject(src: Path, segments: list[list[float]], src_w: int, src_h: int, *, fps: float = 4.0) -> dict:
-    """Decide layout and a crop path (output-time keyframes of the crop centre, 0..1)."""
+    """Decide layout and a crop path (output-time keyframes of the crop centre, 0..1).
+
+    The crop never pans. It holds one position per shot and jumps only on a real camera cut, on a
+    join between segments, or when the speaker inside a wide shot changes for longer than a moment.
+    (A smooth pan that started just before a camera cut showed up as a stutter on the phone.)"""
     if src_w / src_h <= 9 / 16 + 0.02:
         return {"layout": "native", "keyframes": []}
-    samples: list[tuple[float, list, float]] = []  # (out_t, faces, mouth activity per face)
-    prev = None
+    samples: list[tuple[float, list, list]] = []  # (out_t, faces, mouth activity per face)
+    bounds: list[float] = []                       # output times where the picture itself changes
     acc = 0.0
     for s, e in segments:
+        if acc > 0:
+            bounds.append(round(acc, 3))
+        bounds += [round(acc + (c - s), 3) for c in shot_cuts(src, s, e - s)]
+        prev = None
         for t, img in iter_frames(src, fps=fps, width=480, start=s, duration=e - s):
             faces = detect_faces(img)
             gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -89,51 +108,84 @@ def track_subject(src: Path, segments: list[list[float]], src_w: int, src_h: int
             prev = gray
             samples.append((acc + (t - s), faces, act))
         acc += e - s
+    total = acc
 
     with_faces = [x for x in samples if x[1]]
     if not samples or len(with_faces) < 0.4 * len(samples):
         return {"layout": "fit", "keyframes": [], "face_coverage": round(len(with_faces) / max(1, len(samples)), 2)}
 
     crop_frac = (src_h * 9 / 16) / src_w  # crop width as fraction of source width
-    # choose the active subject per sample: mouth activity, size, stickiness
-    targets: list[tuple[float, float]] = []
-    cur = None
-    for t, faces, act in samples:
-        if not faces:
-            targets.append((t, cur if cur is not None else 0.5))
-            continue
-        best_i = max(range(len(faces)), key=lambda i: act[i] * 2 + faces[i].w * 10 +
-                     (1.5 if cur is not None and abs(faces[i].x - cur) < crop_frac / 3 else 0))
-        targets.append((t, faces[best_i].x))
-        cur = faces[best_i].x
-
-    # median filter to remove flicker
-    xs = np.array([x for _, x in targets])
-    k = 5
-    med = np.array([np.median(xs[max(0, i - k // 2): i + k // 2 + 1]) for i in range(len(xs))])
-    # dead-zone camera: hold position until subject leaves the inner zone; cut on big jumps
+    edges = [0.0] + sorted(b for b in set(bounds) if 0 < b < total) + [total + 1]
     keyframes: list[list[float]] = []
-    cam = float(med[0])
-    keyframes.append([0.0, cam])
-    dead = crop_frac * 0.18
-    for (t, _), x in zip(targets, med):
-        if abs(x - cam) > crop_frac * 0.6:      # different person → hard cut
-            keyframes.append([round(t, 2), float(x)])
-            cam = float(x)
-        elif abs(x - cam) > dead:               # drift → move smoothly
-            cam = cam + (x - cam) * 0.6
-            keyframes.append([round(t, 2), float(cam)])
-    # thin keyframes (max ~2 per second)
-    thinned = [keyframes[0]]
+    cur: float | None = None
+    for a, b in zip(edges, edges[1:]):
+        # pick the active face per sample (mouth activity, size, stickiness), inside this shot only
+        picks: list[tuple[float, float]] = []
+        c = None
+        for t, faces, act in (x for x in samples if a <= x[0] < b):
+            if not faces:
+                continue
+            i = max(range(len(faces)), key=lambda i: act[i] * 2 + faces[i].w * 10 +
+                    (1.5 if c is not None and abs(faces[i].x - c) < crop_frac / 3 else 0))
+            c = faces[i].x
+            picks.append((t, c))
+        if not picks:
+            x = cur if cur is not None else 0.5
+            keyframes.append([a, x])
+            cur = x
+            continue
+        # group consecutive picks on the same person; a switch has to last >= 1.5 s to count
+        runs: list[list] = []
+        for t, x in picks:
+            if runs and abs(x - float(np.median(runs[-1][1]))) < crop_frac * 0.5:
+                runs[-1][1].append(x)
+            else:
+                runs.append([t, [x]])
+        merged: list[list] = []
+        for r in runs:
+            if merged and len(r[1]) / fps < 1.5:
+                merged[-1][1] += r[1]
+            else:
+                merged.append(r)
+        for k, (t, xs) in enumerate(merged):
+            cur = float(np.median(xs))
+            keyframes.append([a if k == 0 else t, cur])
+    out = [keyframes[0]]
     for kf in keyframes[1:]:
-        if kf[0] - thinned[-1][0] >= 0.5 or abs(kf[1] - thinned[-1][1]) > crop_frac * 0.6:
-            thinned.append(kf)
-    return {"layout": "track", "keyframes": [[t, round(min(1, max(0, x)), 4)] for t, x in thinned[:120]],
+        if abs(kf[1] - out[-1][1]) * src_w >= 2:   # drop keyframes that do not move the crop
+            out.append(kf)
+    return {"layout": "track", "keyframes": [[round(t, 3), round(min(1, max(0, x)), 4)] for t, x in out[:200]],
             "face_coverage": round(len(with_faces) / len(samples), 2)}
 
 
+def output_cuts(src: Path, ss: float, dur: float, rel: list[list[float]], *, threshold: float = 0.3) -> list[float]:
+    """Camera cuts and segment joins on the exact timeline the crop filter sees (same seek, trim and concat)."""
+    import subprocess
+
+    fc = [f"[0:v]trim=start={s:.3f}:end={e:.3f},setpts=PTS-STARTPTS[v{i}]" for i, (s, e) in enumerate(rel)]
+    fc.append("".join(f"[v{i}]" for i in range(len(rel))) + f"concat=n={len(rel)}:v=1:a=0,scale=160:-2,"
+              f"select='gt(scene,{threshold})',showinfo[out]")
+    cmd = ["ffmpeg", "-v", "info", "-ss", f"{ss:.3f}", "-t", f"{dur:.3f}", "-i", str(src),
+           "-filter_complex", ";".join(fc), "-map", "[out]", "-f", "null", "-"]
+    err = subprocess.run(cmd, capture_output=True, text=True).stderr
+    return [float(m) for m in re.findall(r"pts_time:([0-9.]+)", err)]
+
+
+def snap_to_cuts(keyframes: list[list[float]], cuts: list[float], *, window: float = 0.15) -> list[list[float]]:
+    """Move each crop change onto the first frame of the nearby camera cut, so no frame of the new shot
+    is shown with the old framing (a one-frame flash)."""
+    out = [list(k) for k in keyframes]
+    for k in out[1:]:
+        near = [c for c in cuts if abs(c - k[0]) <= window]
+        if near:
+            k[0] = min(near, key=lambda c: abs(c - k[0]))
+    return out
+
+
 def crop_x_expr(keyframes: list[list[float]], src_w: int, crop_w: int) -> str:
-    """Piecewise crop-x expression. Hard cuts for big jumps, 0.4 s eases for small moves."""
+    """Piecewise-constant crop-x expression: hold each position and jump at the keyframe time.
+
+    No eased pans: a pan that crosses a camera cut looks like a stutter."""
     def px(c: float) -> int:
         return int(min(max(c * src_w - crop_w / 2, 0), src_w - crop_w))
 
@@ -141,17 +193,10 @@ def crop_x_expr(keyframes: list[list[float]], src_w: int, crop_w: int) -> str:
         return str(px(0.5))
     expr = str(px(keyframes[-1][1]))
     for i in range(len(keyframes) - 1, 0, -1):
-        t, c = keyframes[i]
-        prev_c = keyframes[i - 1][1]
-        a, b = px(prev_c), px(c)
-        if abs(c - prev_c) * src_w > crop_w * 0.6:
-            seg = str(a)  # until t hold previous, then cut
-            expr = f"if(lt(t,{t:.3f}),{seg},{expr})"
-        else:
-            t0 = max(keyframes[i - 1][0], t - 0.4)
-            ease = f"({a}+({b - a})*(1-cos(PI*(t-{t0:.3f})/{max(0.01, t - t0):.3f}))/2)"
-            expr = f"if(lt(t,{t0:.3f}),{a},if(lt(t,{t:.3f}),{ease},{expr}))"
+        # the frame at the keyframe time itself already gets the new framing
+        expr = f"if(lt(t,{max(0.0, keyframes[i][0] - 0.005):.4f}),{px(keyframes[i - 1][1])},{expr})"
     return expr
+
 
 
 # ----------------------------------------------------------------------------- subtitles
@@ -322,7 +367,9 @@ def render(src: Path, out: Path, plan: dict, words: list[dict], work: Path) -> d
     subs = f"subtitles=filename='{ass_path}':fontsdir='{font_dir()}'"
     if layout == "track":
         cw = int(H * 9 / 16) // 2 * 2
-        x = crop_x_expr(plan.get("keyframes") or [], W, cw)
+        kfs = snap_to_cuts(plan.get("keyframes") or [],
+                           output_cuts(src, ss, total_in + pre + 0.5, rel))
+        x = crop_x_expr(kfs, W, cw)
         fc.append(f"[vc]crop=w={cw}:h={H}:x='{x}':y=0,scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1,fps={out_fps},{subs}[vout]")
     elif layout == "native":
         fc.append(f"[vc]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease:flags=lanczos,"
