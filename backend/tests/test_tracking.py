@@ -25,6 +25,9 @@ def scripted(monkeypatch):
             return faces
         monkeypatch.setattr(render, "iter_frames", fake_frames(0))
         monkeypatch.setattr(render, "detect_faces", detect)
+        monkeypatch.setattr(render, "shot_cuts", lambda src, s, d: [c for c in cuts if s < c < s + d])
+    cuts: list[float] = []
+    setup.cuts = cuts
     return setup
 
 
@@ -61,9 +64,37 @@ def test_switch_between_speakers_is_a_hard_cut(scripted):
     assert max(jumps) > 0.4, "speaker change should be a cut, not a slow pan"
 
 
-def test_crop_expression_clamps_and_eases():
-    # big jump: hard cut, clamped to [0, src_w - crop_w]
-    assert render.crop_x_expr([[0.0, 0.0], [2.0, 1.0]], 1920, 608) == "if(lt(t,2.000),0,1312)"
-    # small move: 0.4 s cosine ease ending at the keyframe time
+def test_crop_expression_only_holds_and_jumps():
+    # hard cut, clamped to [0, src_w - crop_w], switched a hair before the keyframe
+    assert render.crop_x_expr([[0.0, 0.0], [2.0, 1.0]], 1920, 608) == "if(lt(t,1.9950),0,1312)"
+    # small moves are jumps too: never an eased pan (a pan across a camera cut looks like a stutter)
     expr = render.crop_x_expr([[0.0, 0.5], [2.0, 0.55]], 1920, 608)
-    assert expr.startswith("if(lt(t,1.600),656,") and "cos(PI*" in expr and expr.endswith(",752))")
+    assert expr == "if(lt(t,1.9950),656,752)"
+
+
+def test_camera_cut_moves_the_crop_exactly_at_the_cut(scripted):
+    # shot A: face at 0.30 until 2.4 s; camera cut; shot B: face at 0.42 (a "small" move that used to be eased)
+    scripted.cuts.append(2.4)
+    scripted(lambda i: [Face(0.30 if i < 10 else 0.42, 0.4, 0.12, 0.2, 0.9)])
+    kfs = render.track_subject(None, [[0, 6]], 1920, 1080)["keyframes"]
+    assert [round(t, 2) for t, _ in kfs] == [0.0, 2.4]
+    assert abs(kfs[0][1] - 0.30) < 0.02 and abs(kfs[1][1] - 0.42) < 0.02
+
+
+def test_no_movement_inside_a_shot(scripted):
+    # a subject that drifts slowly inside one shot keeps one steady framing
+    scripted(lambda i: [Face(0.40 + i * 0.002, 0.4, 0.12, 0.2, 0.9)])
+    kfs = render.track_subject(None, [[0, 10]], 1920, 1080)["keyframes"]
+    assert len(kfs) == 1
+
+
+def test_segment_join_is_a_shot_boundary(scripted):
+    # two kept pieces of the source: the crop may only change at the join (output 3.0 s)
+    scripted(lambda i: [Face(0.25 if i < 12 else 0.45, 0.4, 0.12, 0.2, 0.9)])
+    kfs = render.track_subject(None, [[0, 3], [10, 13]], 1920, 1080)["keyframes"]
+    assert [round(t, 2) for t, _ in kfs] == [0.0, 3.0]
+
+
+def test_snap_moves_crop_change_onto_the_cut_frame():
+    kfs = render.snap_to_cuts([[0.0, 0.3], [2.66, 0.5], [8.0, 0.4]], [2.64, 5.0])
+    assert kfs == [[0.0, 0.3], [2.64, 0.5], [8.0, 0.4]]
