@@ -7,18 +7,27 @@ write_files:
   - path: /root/clipper.env.in
     permissions: "0600"
     content: |
+      # Password: at least 10 characters, letters and digits only
       ADMIN_PASSWORD=KIES-EEN-WACHTWOORD-VAN-MINSTENS-10-TEKENS
       ANTHROPIC_API_KEY=PLAK-HIER-JE-ANTHROPIC-SLEUTEL
       OPENAI_API_KEY=
-      # Only needed while the repository is private (read-only fine-grained token):
+      # Only needed while the repository is private: a read-only GitHub token, OR a public
+      # download link (e.g. Google Drive "anyone with the link") to clipper-studio.tar.gz
       GITHUB_TOKEN=
+      CODE_URL=
 runcmd:
   - |
-    bash -c 'set -a; . /root/clipper.env.in; set +a
+    bash -c 'while IFS= read -r l; do case "$l" in [A-Z]*=*) export "${l%%=*}=${l#*=}";; esac; done < /root/clipper.env.in
     umask 077
     if [ -n "${GITHUB_TOKEN:-}" ]; then
       printf "https://x-access-token:%s@github.com\n" "$GITHUB_TOKEN" > /root/.git-credentials
       git config --global credential.helper store
     fi
-    git clone https://github.com/d82pzvzkh9-ai/clipper-studio.git /opt/clipper-studio
+    if [ -n "${CODE_URL:-}" ]; then
+      id=$(printf "%s" "$CODE_URL" | sed -nE "s#.*/d/([^/?]+).*#\1#p; s#.*[?&]id=([^&]+).*#\1#p" | head -1)
+      [ -n "$id" ] && CODE_URL="https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"
+      mkdir -p /opt/clipper-studio && curl -fsSL "$CODE_URL" | tar -xz -C /opt/clipper-studio
+    else
+      git clone https://github.com/d82pzvzkh9-ai/clipper-studio.git /opt/clipper-studio
+    fi
     /opt/clipper-studio/deploy/server-install.sh > /var/log/clipper-install.log 2>&1'
