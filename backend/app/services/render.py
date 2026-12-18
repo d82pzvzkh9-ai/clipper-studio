@@ -334,7 +334,9 @@ def render(src: Path, out: Path, plan: dict, words: list[dict], work: Path) -> d
                   f"gblur=sigma=12,scale={OUT_W}:{OUT_H},eq=brightness=-0.10[bgb];"
                   f"[fg]scale={fg_w}:-2:flags=lanczos[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2-80,setsar=1,fps={out_fps},{subs}[vout]")
     lufs = plan.get("loudness_lufs", -14)
-    fc.append(f"[ac]loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000:async=1:first_pts=0[aout]")
+    # Audio already starts at t=0 (asetpts + concat). aresample async/first_pts padded and stretched it here:
+    # re-transcription WER went from 10% to 38% in the real-Whisper test.
+    fc.append(f"[ac]loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000[aout]")
 
     cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{ss:.3f}", "-t", f"{total_in + pre + 0.5:.3f}", "-i", str(src),
            "-filter_complex", ";".join(fc), "-map", "[vout]", "-map", "[aout]",
