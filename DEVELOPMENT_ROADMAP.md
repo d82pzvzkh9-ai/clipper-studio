@@ -8,10 +8,11 @@
 
 ## Then
 
+- Growth Engine next stages (see `docs/growth/GROWTH_ENGINE_TECHNICAL_PLAN.md`): YouTube Analytics API retention, A/B arms for subtitle and title style, competitor observation log, screenshot reading for manual metrics.
+
 - Better face detection: ship a YuNet model (or another permissive detector) in the image instead of Haar cascades.
 - Speaker diarization (e.g. from audio embeddings) to improve who-is-speaking crops.
 - A review queue: approve or reject ready clips in bulk before packaging/publishing.
-- Scheduling: spread uploads per platform within campaign rules and API quotas.
 - Multi-user accounts with roles, and login throttling shared through Postgres.
 - Per-campaign brand styles for subtitles (font, colours, position presets).
 - Hosted deployment guide (only when the owner authorises a public deployment).
