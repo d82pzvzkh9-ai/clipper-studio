@@ -48,7 +48,33 @@ def tech_checks(path: Path, *, min_s: float, max_s: float, lufs_target: float = 
     checks.append(Check(name="black_frames", passed=black < 0.6, detail=f"{black:.1f}s black"))
     frozen = sum(bf["freeze_durations"])
     checks.append(Check(name="frozen_video", passed=frozen < 3.0, severity="warning", detail=f"{frozen:.1f}s frozen"))
+    bad = audio_timestamp_problems(path)
+    checks.append(Check(name="audio_timestamps", passed=bad == 0,
+                        detail="continuous" if bad == 0 else f"{bad} audio packets out of step (garbled start on phones)"))
     return checks
+
+
+def audio_timestamp_problems(path: Path) -> int:
+    """Count audio packets whose timestamp does not follow the previous one by exactly its duration.
+
+    Bunched or duplicate audio timestamps decode fine on a computer but make phone players
+    garble the first seconds and drop the voice."""
+    import subprocess
+    from collections import Counter
+
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                          "packet=pts,duration", "-of", "csv=p=0", str(path)],
+                         capture_output=True, text=True).stdout
+    rows = [r.split(",")[:2] for r in out.split() if r.strip()]
+    try:
+        pkts = [(int(a), int(b)) for a, b in rows if a not in ("", "N/A") and b not in ("", "N/A")]
+    except ValueError:
+        return 0
+    if len(pkts) < 3:
+        return 0
+    frame = Counter(d for _, d in pkts).most_common(1)[0][0]  # 1024 samples for AAC
+    # every packet but the last must last one full frame and follow the previous one by exactly that
+    return sum(1 for (p0, d0), (p1, _) in zip(pkts, pkts[1:]) if d0 != frame or p1 - p0 != frame)
 
 
 def normalize_words(text: str) -> list[str]:

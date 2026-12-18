@@ -383,7 +383,10 @@ def render(src: Path, out: Path, plan: dict, words: list[dict], work: Path) -> d
     lufs = plan.get("loudness_lufs", -14)
     # Audio already starts at t=0 (asetpts + concat). aresample async/first_pts padded and stretched it here:
     # re-transcription WER went from 10% to 38% in the real-Whisper test.
-    fc.append(f"[ac]loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000[aout]")
+    # loudnorm buffers ~3 s and then releases that audio with bunched, duplicate timestamps: phones then
+    # play the first seconds garbled and drop the voice. Rebuild the timestamps from the sample count
+    # (the audio is continuous from t=0), without stretching or padding anything.
+    fc.append(f"[ac]loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000,asetpts=N/SR/TB[aout]")
 
     cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{ss:.3f}", "-t", f"{total_in + pre + 0.5:.3f}", "-i", str(src),
            "-filter_complex", ";".join(fc), "-map", "[vout]", "-map", "[aout]",
