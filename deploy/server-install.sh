@@ -5,7 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 IN=/root/clipper.env.in
-[ -f "$IN" ] && set -a && . "$IN" && set +a
+# Plain KEY=value lines; values may contain any character (no shell evaluation).
+if [ -f "$IN" ]; then while IFS= read -r l; do case "$l" in [A-Z]*=*) export "${l%%=*}=${l#*=}";; esac; done < "$IN"; fi
 
 ufw allow OpenSSH >/dev/null; ufw allow 80 >/dev/null; ufw allow 443 >/dev/null; ufw --force enable >/dev/null
 

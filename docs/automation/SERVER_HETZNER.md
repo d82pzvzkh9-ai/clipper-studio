@@ -19,7 +19,7 @@ Bij het aanmaken van de server open je **Cloud config** en plak je de inhoud van
 - `ADMIN_PASSWORD`: het wachtwoord voor je dashboard (minstens 10 tekens).
 - `ANTHROPIC_API_KEY`: sleutel van console.anthropic.com (API Keys → Create key).
 - `OPENAI_API_KEY`: optioneel, voor snel uitschrijven (platform.openai.com). Leeg = langzamer lokaal uitschrijven.
-- `GITHUB_TOKEN`: github.com → Settings → Developer settings → *Fine-grained tokens* → Generate. Repository access: alleen `clipper-studio`. Permissions: *Contents: Read-only*. Zo kan de server de code ophalen.
+- `GITHUB_TOKEN` (alleen zolang de code privé is; of gebruik `CODE_URL` met een openbare downloadlink naar clipper-studio.tar.gz): github.com → Settings → Developer settings → *Fine-grained tokens* → Generate. Repository access: alleen `clipper-studio`. Permissions: *Contents: Read-only*. Zo kan de server de code ophalen.
 
 Na ongeveer 10 minuten staat Clipper Studio op `https://<ip-met-streepjes>.sslip.io` (bijv. `https://1-2-3-4.sslip.io`), met een gratis https-certificaat. Alle andere geheime sleutels maakt de server zelf aan. Wil je later een eigen domein, zet dan een A-record naar het IP-adres en voer uit: `/opt/clipper-studio/deploy/set-env.sh DOMAIN clips.jouwnaam.nl` (en hetzelfde voor `API_BASE_URL` en `WEB_BASE_URL` met `https://`).
 
