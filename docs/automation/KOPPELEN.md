@@ -2,7 +2,7 @@
 
 Je logt overal zelf in. Wachtwoorden deel je met niemand; het systeem bewaart alleen de sleutels die de platforms na jouw inlog geven, versleuteld.
 
-Doe eerst de server ([SERVER_HETZNER.md](SERVER_HETZNER.md)), want de koppelingen hebben het webadres van je server nodig. Hieronder staat `JOUWDOMEIN` voor dat adres, bijvoorbeeld `clips.jouwnaam.nl`.
+Doe eerst de server ([SERVER_HETZNER.md](SERVER_HETZNER.md)), want de koppelingen hebben het webadres van je server nodig. Hieronder staat `JOUWDOMEIN` voor dat adres, bijvoorbeeld `1-2-3-4.sslip.io` of je eigen domein.
 
 ## 1. Telegram (telefoonmeldingen), 5 minuten
 
