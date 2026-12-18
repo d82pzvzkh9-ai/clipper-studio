@@ -175,6 +175,7 @@ class Moment(TimestampMixin, Base):
     description: Mapped[str] = mapped_column(Text)
     reason: Mapped[str] = mapped_column(Text)
     hook: Mapped[str | None] = mapped_column(Text)
+    hook_type: Mapped[str | None] = mapped_column(String(40))  # ID from app.growth.hooks
     context_notes: Mapped[str | None] = mapped_column(Text)
     scores: Mapped[dict] = mapped_column(JSONType, default=dict)
     overall: Mapped[float] = mapped_column(Float, default=0)
@@ -207,6 +208,10 @@ class Clip(TimestampMixin, Base):
     edit_plan: Mapped[dict] = mapped_column(JSONType, default=dict)
     failure_reason: Mapped[str | None] = mapped_column(Text)
     phash: Mapped[str | None] = mapped_column(String(64))
+    # Autopilot: nothing is posted until the user approves the clip (pending | approved | rejected)
+    approval_status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending", index=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approval_note: Mapped[str | None] = mapped_column(Text)
 
     renders: Mapped[list["ClipRender"]] = relationship(cascade="all, delete-orphan", order_by="ClipRender.created_at")
 
@@ -298,7 +303,8 @@ class Publication(TimestampMixin, Base):
     platform: Mapped[str] = mapped_column(String(20))
     social_account_id: Mapped[str | None] = mapped_column(ForeignKey("social_accounts.id", ondelete="SET NULL"))
     idempotency_key: Mapped[str] = mapped_column(String(120), unique=True)
-    # queued | uploading | processing | published | failed | package_ready | blocked
+    # awaiting_approval | scheduled | queued | uploading | processing | published | draft_ready | package_ready
+    # | failed | blocked | cancelled | expired
     status: Mapped[str] = mapped_column(String(20), default="queued")
     mode: Mapped[str] = mapped_column(String(20), default="direct")  # direct | private | draft | package
     external_id: Mapped[str | None] = mapped_column(String(200))
@@ -307,6 +313,15 @@ class Publication(TimestampMixin, Base):
     error: Mapped[str | None] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     package_key: Mapped[str | None] = mapped_column(Text)
+    # Growth Engine: planned posting moment (UTC) and features used for learning
+    # (window, local weekday/hour, explore flag, experiment arms, manual flag).
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    growth: Mapped[dict] = mapped_column(JSONType, default=dict)
+    # Clip Army: the post link must be submitted within a few hours of going live
+    submission_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Which reminders were sent (approval, handoff, submission), so they are sent once
+    alerts: Mapped[dict] = mapped_column(JSONType, default=dict)
 
 
 class MetricSnapshot(Base):
@@ -323,6 +338,21 @@ class MetricSnapshot(Base):
     avg_watch_seconds: Mapped[float | None] = mapped_column(Float)
     completion_rate: Mapped[float | None] = mapped_column(Float)
     extra: Mapped[dict] = mapped_column(JSONType, default=dict)
+    source: Mapped[str] = mapped_column(String(20), default="api")  # api | manual
+
+
+class GrowthDecision(TimestampMixin, Base):
+    """A strategy change proposed by the growth optimizer, with the evidence behind it."""
+
+    __tablename__ = "growth_decisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    kind: Mapped[str] = mapped_column(String(40))  # schedule_window | hook_prior | duration
+    platform: Mapped[str | None] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="proposed")  # proposed | applied | rejected
+    summary: Mapped[str] = mapped_column(Text, default="")
+    change: Mapped[dict] = mapped_column(JSONType, default=dict)
+    evidence: Mapped[dict] = mapped_column(JSONType, default=dict)
 
 
 # --------------------------------------------------------------------------- operations

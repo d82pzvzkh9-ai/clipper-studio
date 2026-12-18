@@ -98,6 +98,7 @@ function EditForm({ clip, onDone }: { clip: Clip; onDone: () => void }) {
   const [corrections, setCorrections] = useState(
     Object.entries((plan.subtitle_corrections as Record<string, string>) ?? {}).map(([a, b]) => `${a} => ${b}`).join("\n"));
   const [emphasis, setEmphasis] = useState(((plan.emphasis as string[]) ?? []).join(", "));
+  const [hookText, setHookText] = useState(String(plan.hook_text ?? ""));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -115,6 +116,7 @@ function EditForm({ clip, onDone }: { clip: Clip; onDone: () => void }) {
           start: Number(start), end: Number(end), layout, remove_silence: removeSilence, uppercase,
           subtitle_position: Number(position), subtitle_corrections,
           emphasis: emphasis.split(",").map((s) => s.trim()).filter(Boolean),
+          hook_text: hookText.trim(),
         },
       });
       onDone();
@@ -143,6 +145,9 @@ function EditForm({ clip, onDone }: { clip: Clip; onDone: () => void }) {
         <label className="flex items-center gap-2"><input type="checkbox" checked={removeSilence} onChange={(e) => setRemoveSilence(e.target.checked)} /> Shorten long pauses</label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={uppercase} onChange={(e) => setUppercase(e.target.checked)} /> Uppercase subtitles</label>
       </div>
+      <Field label="Hook text" hint="Shown on screen for the first 3 seconds; leave empty for none">
+        <input className={inputCls} maxLength={80} value={hookText} onChange={(e) => setHookText(e.target.value)} placeholder="Rust is géén herstel" />
+      </Field>
       <Field label="Subtitle corrections" hint="One per line: wrong => right">
         <textarea className={`${inputCls} min-h-20 font-mono`} value={corrections} onChange={(e) => setCorrections(e.target.value)} placeholder="clip army => Clip Army" />
       </Field>

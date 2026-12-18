@@ -47,7 +47,8 @@ class Settings(BaseSettings):
     claude_fast_model: str = "claude-sonnet-5-5"
     openai_api_key: str | None = None
     transcription_provider: str = "openai"  # openai | local
-    local_whisper_model: str = "small"
+    local_whisper_model: str = "large-v3-turbo"
+    burn_in_disclosure: bool = Field(False, description="Also burn the ad disclosure into the video (default: caption only)")
     # Optional OpenCV YuNet face model (.onnx). Falls back to Haar cascades.
     face_model_path: str | None = None
 
@@ -73,6 +74,10 @@ class Settings(BaseSettings):
 
     # --- notifications -----------------------------------------------------------
     notify_webhook_url: str | None = None  # e.g. an n8n / Slack webhook
+    # Autopilot phone alerts: approve clips, post handoffs and Clip Army reminders via a Telegram bot.
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None  # only this chat may approve; get it with /start (see docs/automation)
+    cliparmy_url: str = "https://cliparmy.nl"
 
     @property
     def auth_enabled(self) -> bool:

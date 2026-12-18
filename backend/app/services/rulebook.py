@@ -72,6 +72,11 @@ class RuleField(BaseModel):
     note: str | None = None
 
 
+class PlatformMention(BaseModel):
+    platform: Platform
+    mention: str = Field(description="Account to tag on this platform only, with leading @")
+
+
 class RulebookData(BaseModel):
     campaign_name: str | None = None
     campaign_id: str | None = None
@@ -80,6 +85,7 @@ class RulebookData(BaseModel):
     allowed_platforms: list[Platform] = Field(default_factory=list)
     required_hashtags: list[str] = Field(default_factory=list)
     required_mentions: list[str] = Field(default_factory=list)
+    platform_mentions: list[PlatformMention] = Field(default_factory=list)
     caption_requirements: list[str] = Field(default_factory=list)
     disclosure_text: str | None = Field(None, description="Exact disclosure text prescribed by the campaign, if any")
     min_duration_s: float | None = None
@@ -116,7 +122,9 @@ class RulebookExtraction(BaseModel):
     approved_source_material: list[str]
     allowed_platforms: list[Platform]
     required_hashtags: list[str]
-    required_mentions: list[str]
+    required_mentions: list[str] = Field(description="Mentions required on EVERY platform")
+    platform_mentions: list[PlatformMention] = Field(
+        description="Mentions required on one platform only (e.g. a different TikTok handle); not repeated in required_mentions")
     caption_requirements: list[str]
     disclosure_text: str | None
     min_duration_s: float | None
@@ -148,7 +156,8 @@ Rules for extraction:
   (Clip Army terms Art. 7) unless the briefing explicitly waives it.
 - ai_editing_permission: "allowed" only if the sources explicitly allow AI-assisted or automated editing/subtitles;
   "forbidden" if they forbid it; otherwise "unknown".
-- Hashtags keep their leading '#', mentions their leading '@'.
+- Hashtags keep their leading '#', mentions their leading '@'. When the brief names a different account per platform,
+  put each in platform_mentions (one entry per platform) instead of required_mentions.
 - Platforms: map TikTok → tiktok, Instagram/Reels → instagram, YouTube/Shorts → youtube.
 - Dates as YYYY-MM-DD. Durations in seconds. Money in EUR.
 - Sources may be in Dutch. Keep quotes in the original language.
@@ -156,11 +165,16 @@ Rules for extraction:
 
 FIELD_NAMES = [
     "campaign_name", "campaign_id", "brand_or_creator", "approved_source_material", "allowed_platforms",
-    "required_hashtags", "required_mentions", "caption_requirements", "disclosure_text", "min_duration_s",
+    "required_hashtags", "required_mentions", "platform_mentions", "caption_requirements", "disclosure_text", "min_duration_s",
     "max_duration_s", "content_restrictions", "ai_editing_permission", "start_date", "end_date",
     "publication_restrictions", "special_instructions", "creator_must_be_recognisable", "language",
     "pay_per_1000_views_eur", "max_payout_per_clip_eur", "budget_eur",
 ]
+
+
+def mentions_for(rb: RulebookData, platform: str) -> list[str]:
+    """Mentions to tag on one platform: the ones for every platform plus that platform's own."""
+    return list(rb.required_mentions) + [m.mention for m in rb.platform_mentions if m.platform == platform]
 
 
 def content_hash(text: str) -> str:
@@ -213,6 +227,10 @@ class Issue(BaseModel):
     message: str
 
 
+PUBLISH_ONLY_FIELDS = {"ai_editing_permission"}
+SOFT_FIELDS = {"start_date", "end_date", "budget_eur"}
+
+
 def validate_rulebook(rb: RulebookData) -> list[Issue]:
     """Return issues. `blocking` stops all processing, `publish_blocking` stops publishing only."""
     issues: list[Issue] = []
@@ -225,7 +243,11 @@ def validate_rulebook(rb: RulebookData) -> list[Issue]:
         if f.status == "contradictory":
             issues.append(Issue(field=name, severity="blocking", message=f"Sources contradict each other: {f.note or ''}".strip()))
         elif f.status == "unclear":
-            issues.append(Issue(field=name, severity="blocking", message=f"Rule is unclear: {f.note or ''}".strip()))
+            # AI-editing permission only gates publishing (see below); dates the model had to complete
+            # (e.g. a missing year) never stop processing. Everything else unclear blocks.
+            severity = ("publish_blocking" if name in PUBLISH_ONLY_FIELDS
+                        else "warning" if name in SOFT_FIELDS else "blocking")
+            issues.append(Issue(field=name, severity=severity, message=f"Rule is unclear: {f.note or ''}".strip()))
 
     if not rb.campaign_name:
         issues.append(Issue(field="campaign_name", severity="blocking", message="Campaign name is missing."))
@@ -244,7 +266,7 @@ def validate_rulebook(rb: RulebookData) -> list[Issue]:
     if st("required_hashtags") == "not_stated":
         issues.append(Issue(field="required_hashtags", severity="publish_blocking",
                             message="Required hashtags are not stated. Confirm 'none' or add them."))
-    if st("required_mentions") == "not_stated":
+    if st("required_mentions") == "not_stated" and not rb.platform_mentions:
         issues.append(Issue(field="required_mentions", severity="publish_blocking",
                             message="Required mentions are not stated. Confirm 'none' or add them."))
     if not rb.disclosure_text:

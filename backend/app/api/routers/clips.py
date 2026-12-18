@@ -83,7 +83,11 @@ def select_moment(mid: str, db: Session = Depends(get_db)):
     if existing:
         return ser.clip(existing)
     m.status, m.status_reason = "selected", "Selected by user"
-    c = Clip(campaign_id=m.campaign_id, source_video_id=m.source_video_id, moment_id=m.id, start=m.start, end=m.end)
+    from app.jobs.handlers import hook_title
+
+    hook = hook_title(m.hook)
+    c = Clip(campaign_id=m.campaign_id, source_video_id=m.source_video_id, moment_id=m.id, start=m.start, end=m.end,
+             edit_plan={"hook_text": hook} if hook else {})
     db.add(c)
     db.flush()
     audit(db, "moment.selected_manual", "moment", mid, actor="user", campaign_id=m.campaign_id)
@@ -144,6 +148,7 @@ class ClipEdit(BaseModel):
     emphasis: list[str] | None = None
     subtitle_position: float | None = Field(None, ge=0.5, le=0.8)
     uppercase: bool | None = None
+    hook_text: str | None = Field(None, max_length=80, description="On-screen hook for the first 3 s; empty string removes it")
 
 
 @router.post("/clips/{clip_id}/edit")
@@ -162,7 +167,7 @@ def edit_clip(clip_id: str, body: ClipEdit, db: Session = Depends(get_db)):
         plan["layout"], plan["layout_forced"] = body.layout, True
     if body.remove_silence is not None:
         plan["remove_silence"], rebuild = body.remove_silence, True
-    for k in ("subtitle_corrections", "emphasis", "subtitle_position", "uppercase"):
+    for k in ("subtitle_corrections", "emphasis", "subtitle_position", "uppercase", "hook_text"):
         v = getattr(body, k)
         if v is not None:
             plan[k] = v
@@ -214,6 +219,8 @@ class PublishIn(BaseModel):
     platform: str = Field(pattern="^(tiktok|instagram|youtube)$")
     account_id: str | None = None
     mode: str = Field("private", pattern="^(direct|private|draft|package)$")
+    # now: publish immediately; auto: at the next recommended slot (Growth Engine scheduler)
+    when: str = Field("now", pattern="^(now|auto)$")
 
 
 @router.post("/clips/{clip_id}/publish")
@@ -223,19 +230,37 @@ def publish(clip_id: str, body: PublishIn, db: Session = Depends(get_db)):
         raise HTTPException(404)
     if c.status != "ready":
         raise HTTPException(409, f"Clip is '{c.status}'; only clips that passed QC can be published.")
-    if body.mode == "package":
-        job = enqueue(db, "publish.package", {"clip_id": clip_id, "platform": body.platform}, campaign_id=c.campaign_id,
-                      idempotency_key=f"package:{clip_id}:{body.platform}", requeue_finished=True)
-    else:
+    if c.approval_status != "approved":
+        # Pressing Publish on a clip is the user's own approval of that clip.
+        c.approval_status, c.approved_at = "approved", datetime.now(timezone.utc)
+        audit(db, "clip.approved", "clip", clip_id, actor="user", campaign_id=c.campaign_id, via="publish")
+    acc = None
+    if body.mode != "package":
         acc = db.get(SocialAccount, body.account_id) if body.account_id else None
         if not acc or acc.platform != body.platform:
             raise HTTPException(400, f"Connect a {body.platform} account first (Publishing → Accounts).")
+    delay, scheduled_for = 0.0, None
+    if body.when == "auto":
+        from app.growth.scheduler import reserve
+
+        pub = reserve(db, clip_id, body.platform, mode=body.mode, account_id=acc.id if acc else None)
+        if pub is None or pub.scheduled_for is None:
+            raise HTTPException(409, f"No free {body.platform} slot in the next two weeks (daily caps or campaign end).")
+        scheduled_for = pub.scheduled_for
+        if body.mode != "package":
+            delay = max(0.0, (scheduled_for - datetime.now(timezone.utc)).total_seconds())
+    if body.mode == "package":
+        # the package is built now; `scheduled_for` tells the user when to post it
+        job = enqueue(db, "publish.package", {"clip_id": clip_id, "platform": body.platform}, campaign_id=c.campaign_id,
+                      idempotency_key=f"package:{clip_id}:{body.platform}", requeue_finished=True)
+    else:
         job = enqueue(db, "publish.start", {"clip_id": clip_id, "platform": body.platform, "account_id": acc.id,
                                             "mode": body.mode}, campaign_id=c.campaign_id,
-                      idempotency_key=f"publish:{clip_id}:{body.platform}:{acc.id}", requeue_finished=True)
+                      idempotency_key=f"publish:{clip_id}:{body.platform}:{acc.id}", requeue_finished=True,
+                      delay_seconds=delay)
     audit(db, "publish.requested", "clip", clip_id, actor="user", campaign_id=c.campaign_id, **body.model_dump())
     db.commit()
-    return {"job_id": job.id}
+    return {"job_id": job.id, "scheduled_for": scheduled_for.isoformat() if scheduled_for else None}
 
 
 @router.get("/publications")

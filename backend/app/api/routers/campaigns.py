@@ -39,8 +39,10 @@ class CampaignPatch(BaseModel):
     end_date: date | None = None
 
 
-DEFAULT_SETTINGS = {"clips_per_source": 5, "max_clips": 20, "min_overall": 6.5, "auto_publish": False,
-                    "publish_mode": "private", "platforms": [], "accounts": {}, "retention_days_after_end": 7}
+# auto_publish = autopilot: finished clips are planned into the schedule and wait for the user's approval per clip.
+DEFAULT_SETTINGS = {"clips_per_source": 5, "max_clips": 20, "min_overall": 6.5, "auto_publish": True,
+                    "publish_modes": {"tiktok": "draft", "instagram": "direct", "youtube": "package"},
+                    "platforms": [], "accounts": {}, "retention_days_after_end": 7}
 
 
 def _get(db: Session, cid: str) -> Campaign:

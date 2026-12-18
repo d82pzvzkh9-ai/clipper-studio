@@ -31,7 +31,7 @@ Rules from the public **Algemene voorwaarden voor Clippers, v1.1 (16 June 2026)*
 | 7 | Clip must be an **own, recognisable edit**; no reposting existing clips or copying other clippers | Originality QC check (own cut, subtitles, framing); duplicate detection by perceptual hash against own history |
 | 7 | Creator/brand must be **recognisable in frame or named**, unless briefing says otherwise | QC "subject visible" check + caption must name creator/brand |
 | 7 | Only clips **posted after joining** the campaign count | Publish blocked before campaign start date / join date |
-| 7 | Ad disclosure **clear and immediately visible, without scrolling or clicking** (Reclamecode Social Media & Influencer Marketing, ACM); campaign may prescribe exact text | Disclosure is mandatory: burned-in on-screen label for the first seconds + first line of caption + platform paid-partnership toggles where the API supports it (TikTok `brand_content_toggle`). Campaign-prescribed text used verbatim |
+| 7 | Ad disclosure **clear and immediately visible, without scrolling or clicking** (Reclamecode Social Media & Influencer Marketing, ACM); campaign may prescribe exact text | Disclosure is mandatory: first line of the caption (visible without tapping "more") + platform paid-partnership toggles where the API supports it (TikTok `brand_content_toggle`). Campaign-prescribed text used verbatim |
 | 7 | No unlawful, misleading, hateful, discriminatory, violent, sexually explicit content | Compliance check by Claude on transcript + frames; hard fail |
 | 7 | Clipper responsible for platform rules, strikes, copyright | No added music/SFX/stock assets; platform policy checks |
 | 7 | **No view bots, bought views, fake accounts, artificial engagement** | System has no engagement features at all; analytics are read-only |
@@ -95,7 +95,7 @@ Next.js dashboard  ──REST──▶  FastAPI (api)  ──▶ PostgreSQL (dat
 | 3 | Campaign CRUD, rulebook editor, Claude briefing parser, compliance validator, rule-refresh job | Missing/contradictory rule blocks the campaign with a clear report |
 | 4 | Upload/URL ingest, ffprobe, audio extraction, transcription providers | A real video produces a word-timestamped transcript |
 | 5 | Audio + visual signals, Claude moment finder, 9-axis scoring, dedup, ranking | Moments stored with reasons and scores |
-| 6 | FFmpeg renderer: 1080×1920 H.264/AAC, face-tracked reframing, ASS subtitles, loudnorm, disclosure overlay | Rendered MP4 passes ffprobe spec checks |
+| 6 | FFmpeg renderer: 1080×1920 H.264/AAC, face-tracked reframing, ASS subtitles, loudnorm, hook overlay | Rendered MP4 passes ffprobe spec checks |
 | 7 | QC: programmatic + independent Claude review with frames, auto re-edit ≤3 | Failed clips never reach publish |
 | 8 | TikTok / Instagram / YouTube OAuth + publishing + status tracking, package export | Real post with test account (private) confirmed by platform |
 | 9 | Metrics polling, analytics page, learning loop on moment types | Scores adapt per campaign/platform |

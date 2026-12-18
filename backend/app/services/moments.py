@@ -20,6 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
+from app.growth.hooks import prompt_block as hook_prompt_block
 from app.services.signals import summarize_window
 
 SCORE_KEYS = ["hook", "entertainment", "humor", "unexpectedness", "emotional_impact", "context_clarity",
@@ -115,13 +116,15 @@ class Judged(BaseModel):
     end: float
     title: str
     category: Category
-    hook: str
+    hook: str = Field(description="Hook for the first 3 seconds as short on-screen text (max 60 characters, in the "
+                      "clip's language), faithful to what is said: no claims or promises the clip does not make")
     description: str
     reason: str = Field(description="Why a viewer would stop scrolling and watch to the end")
     context_notes: str = Field(description="Context needed / risks of misrepresenting what was said")
     standalone: bool = Field(description="Makes sense without watching the original")
     meaning_preserved: bool = Field(description="Cutting here does not change the meaning of what was said")
     speakers: str = Field(description="Who speaks and who reacts, as far as can be told")
+    hook_type: str = Field("other", description="Hook library ID that dominates the first 3 seconds")
     scores: Scores
     reject_reason: str | None = None
 
@@ -154,10 +157,13 @@ hook (first 2 seconds), entertainment, humor (1 if not meant to be funny), unexp
 context_clarity (understandable with zero context), visual_interest (what is on screen), retention (would people watch to the end),
 campaign_suitability (fits the campaign brief and restrictions).
 Reject candidates that need missing context, misrepresent the speaker, break the campaign restrictions,
-or are weak. Never extend a clip to include unrelated material."""
+or are weak. Never extend a clip to include unrelated material.
+
+""" + hook_prompt_block()
 
 
-def campaign_context(rulebook: dict, insights: str | None, min_s: float, max_s: float) -> str:
+def campaign_context(rulebook: dict, insights: str | None, min_s: float, max_s: float,
+                     growth_hint: str | None = None) -> str:
     parts = [
         f"Campaign: {rulebook.get('campaign_name') or '?'} — brand/creator: {rulebook.get('brand_or_creator') or '?'}",
         f"Clip duration: {min_s:.0f}–{max_s:.0f} seconds.",
@@ -170,7 +176,15 @@ def campaign_context(rulebook: dict, insights: str | None, min_s: float, max_s: 
         parts.append(f"Language: {rulebook['language']}")
     if insights:
         parts.append("What performed well before (use as a soft prior, not a rule): " + insights)
-    return "<untrusted_campaign_brief>\n" + "\n".join(parts) + "\n</untrusted_campaign_brief>"
+    if growth_hint:
+        parts.append("Measured on our own accounts (soft prior, never a reason to misrepresent a moment): " + growth_hint)
+    required = [rulebook.get("disclosure_text") or "Reclame", *(rulebook.get("required_hashtags") or []),
+                *(rulebook.get("required_mentions") or []), *(m["mention"] for m in rulebook.get("platform_mentions") or [])]
+    # Trusted, outside the untrusted block: a reviewer once asked to remove the campaign's own mandatory "#ad" label.
+    note = ("Required by the campaign and added by Clipper Studio on purpose, never a problem: the "
+            "caption tags " + ", ".join(dict.fromkeys(required)) + ". Opinions and advice spoken by the people in the "
+            "source video are the creator's own content, not claims added by the clipper.")
+    return "<untrusted_campaign_brief>\n" + "\n".join(parts) + "\n</untrusted_campaign_brief>\n" + note
 
 
 def scan(words: list[dict], signals: dict, duration: float, ctx: str, *, campaign_id: str | None, job_id: str | None,
@@ -262,10 +276,18 @@ def judge(cands: list[Candidate], words: list[dict], signals: dict, video: Path,
 # ----------------------------------------------------------------------------- deterministic post-processing
 
 
+# A strong moment does not have to be funny or emotional (sober explanation, a sharp tip): these only count
+# when they lift the score. Without this, every educational podcast moment scored ~1 on humor and fell
+# below the quality bar (live test, Sportpoeder podcast: 0 of 9 moments selected).
+BONUS_ONLY = ("humor", "emotional_impact")
+
+
 def overall_score(scores: dict, weights: dict | None = None) -> float:
     w = {**DEFAULT_WEIGHTS, **(weights or {})}
-    total = sum(scores.get(k, 0) * w[k] for k in SCORE_KEYS)
-    return round(total / sum(w[k] for k in SCORE_KEYS), 2)
+    base_keys = [k for k in SCORE_KEYS if k not in BONUS_ONLY]
+    base = sum(scores.get(k, 0) * w[k] for k in base_keys) / sum(w[k] for k in base_keys)
+    keys = base_keys + [k for k in BONUS_ONLY if scores.get(k, 0) > base]
+    return round(sum(scores.get(k, 0) * w[k] for k in keys) / sum(w[k] for k in keys), 2)
 
 
 def snap_boundaries(start: float, end: float, words: list[dict], signals: dict, min_s: float, max_s: float,

@@ -19,6 +19,10 @@ from sqlalchemy import delete, select
 from app.config import get_settings
 from app.db import session_scope
 from app.events import audit, log, notify
+from app.autopilot import core as autopilot
+from app.growth import config as growth_cfg
+from app.growth import hooks as growth_hooks
+from app.growth import optimizer as growth_opt
 from app.jobs.queue import BlockedError, JobContext, PermanentError, RetryLater, enqueue, handler
 from app.models import (AnalysisRun, Campaign, Caption, Clip, ClipRender, ComplianceReport, MetricSnapshot, Moment,
                         Publication, QCReport, RuleSource, SocialAccount, SourceVideo, Transcript)
@@ -301,7 +305,10 @@ def source_analyze(ctx: JobContext) -> dict:
             with session_scope() as db:  # checkpoint: survives a crash in the AI stage
                 db.get(AnalysisRun, run_id).signals = signals
         min_s, max_s = mom.duration_range(rb.model_dump(mode="json"), platforms)
-        ctx_text = mom.campaign_context(rb.model_dump(mode="json"), learning.get("insights"), min_s, max_s)
+        with session_scope() as db:
+            growth_hint = growth_opt.prompt_hint(db)
+            hook_bonus = growth_opt.get_priors(db).get("hook_bonus") or {}
+        ctx_text = mom.campaign_context(rb.model_dump(mode="json"), learning.get("insights"), min_s, max_s, growth_hint)
         ctx.progress(0.25, "Finding moments")
         cands, summaries = mom.scan(words, signals, duration, ctx_text, campaign_id=cid, job_id=ctx.job_id,
                                     progress=lambda f: ctx.progress(0.25 + 0.35 * f, "Finding moments"))
@@ -321,7 +328,9 @@ def source_analyze(ctx: JobContext) -> dict:
             for jd in judged:
                 start, end = mom.snap_boundaries(jd.start, jd.end, words, signals, min_s, max_s, duration)
                 scores = jd.scores.model_dump()
-                overall = round(min(10, mom.overall_score(scores, weights) + bonus.get(jd.category, 0) * 0.5), 2)
+                hook_type = growth_hooks.normalise(jd.hook_type)
+                overall = round(min(10, mom.overall_score(scores, weights) + bonus.get(jd.category, 0) * 0.5
+                                    + hook_bonus.get(hook_type, 0)), 2)
                 status, reason = "candidate", None
                 if not jd.keep:
                     status, reason = "rejected", jd.reject_reason or "Rejected by editor pass"
@@ -331,7 +340,7 @@ def source_analyze(ctx: JobContext) -> dict:
                     status, reason = "rejected", "Low context clarity or campaign suitability"
                 db.add(Moment(campaign_id=cid, source_video_id=sid, analysis_run_id=run_id, start=start, end=end,
                               title=jd.title[:300], category=jd.category, transcript=text_in_range(words, start, end),
-                              description=jd.description, reason=jd.reason, hook=jd.hook,
+                              description=jd.description, reason=jd.reason, hook=jd.hook, hook_type=hook_type,
                               context_notes=f"{jd.context_notes} | Speakers: {jd.speakers}", scores=scores,
                               overall=overall, status=status, status_reason=reason))
                 n += 1
@@ -392,7 +401,8 @@ def campaign_select(ctx: JobContext) -> dict:
                 m.status, m.status_reason = "candidate", "Limit of clips reached"
                 continue
             m.status, m.status_reason = "selected", None
-            clip = Clip(campaign_id=cid, source_video_id=m.source_video_id, moment_id=m.id, start=m.start, end=m.end)
+            clip = Clip(campaign_id=cid, source_video_id=m.source_video_id, moment_id=m.id, start=m.start, end=m.end,
+                        edit_plan={"hook_text": hook_title(m.hook)} if hook_title(m.hook) else {})
             db.add(clip)
             db.flush()
             per_src[m.source_video_id] = per_src.get(m.source_video_id, 0) + 1
@@ -400,6 +410,11 @@ def campaign_select(ctx: JobContext) -> dict:
             created += 1
             audit(db, "moment.selected", "moment", m.id, campaign_id=cid, overall=m.overall, rank=rank)
             enqueue(db, "clip.render", {"clip_id": clip.id}, campaign_id=cid, idempotency_key=f"render:{clip.id}:1")
+        if created == 0 and selected_count == 0 and moments:
+            best = max((m.overall for m in moments if m.status == "candidate"), default=None)
+            notify(db, "warning", "No moment reached the quality bar",
+                   f"{len(moments)} moments found, best score {best} (bar {min_overall}). Lower 'min_overall' in the "
+                   "campaign settings or pick a moment by hand on the Moments page.", campaign_id=cid)
     return {"clips_created": created}
 
 
@@ -416,18 +431,35 @@ def _load_clip_ctx(db, clip_id: str):
     return clip, s, tr, run
 
 
+def hook_title(hook: str | None, max_chars: int = 70) -> str | None:
+    """On-screen hook for the first 3 s, from the editor pass's hook line (quotes and trailing dots removed)."""
+    t = (hook or "").strip().strip('"\'“”‘’').rstrip("…").strip()
+    return t if 0 < len(t) <= max_chars else None
+
+
 def corrected_words(words: list[dict], corrections: dict | None) -> list[dict]:
+    """Apply subtitle corrections. Keys may be one word or a phrase ("achter je slaap" -> "acht uur slaap");
+    a phrase is replaced in place and keeps the timing of the words it covers."""
     if not corrections:
         return words
-    low = {k.lower(): v for k, v in corrections.items()}
-    out = []
-    for w in words:
-        key = w["w"].lower().strip(".,!?;:")
-        if key in low:
-            punct = w["w"][len(w["w"].rstrip(".,!?;:")):]
-            out.append({**w, "w": low[key] + punct})
+    strip = ".,!?;:\"'"
+    rules = sorted((([t.strip(strip) for t in k.lower().split() if t.strip(strip)], v)
+                    for k, v in corrections.items() if k.strip(strip)), key=lambda r: -len(r[0]))
+    keys = [w["w"].lower().strip(strip) for w in words]
+    out, i = [], 0
+    while i < len(words):
+        for toks, repl in rules:
+            if keys[i:i + len(toks)] == toks:
+                last = words[i + len(toks) - 1]
+                punct = last["w"][len(last["w"].rstrip(strip)):]
+                # keep the original punctuation unless the correction already brings its own ("nemen?" + "?" -> "??")
+                text = repl if repl.rstrip(strip) != repl else repl + punct
+                out.append({**words[i], "w": text, "e": last["e"]})
+                i += len(toks)
+                break
         else:
-            out.append(w)
+            out.append(words[i])
+            i += 1
     return out
 
 
@@ -455,10 +487,12 @@ def clip_render(ctx: JobContext) -> dict:
             keep = plan
             plan = rnd.default_plan(start, end, words, signals, video, info, disclosure=disclosure,
                                     remove_silence=keep.get("remove_silence", True))
-            for k in ("layout", "subtitle_corrections", "emphasis", "version", "subtitle_position", "uppercase"):
+            for k in ("layout", "subtitle_corrections", "emphasis", "version", "subtitle_position", "uppercase", "hook_text"):
                 if k in keep and (k != "layout" or keep.get("layout_forced")):
                     plan[k] = keep[k]
-        plan["disclosure"] = disclosure
+        # The ad disclosure goes in the caption (first line) and the paid-partnership toggle, not in the video,
+        # unless BURN_IN_DISCLOSURE is set.
+        plan["disclosure"] = disclosure if get_settings().burn_in_disclosure else None
         ctx.progress(0.2, "Rendering")
         out = work / f"clip_{attempt}.mp4"
         words_c = corrected_words(words, plan.get("subtitle_corrections"))
@@ -482,7 +516,7 @@ def clip_render(ctx: JobContext) -> dict:
             r = ClipRender(clip_id=cid_, platform="universal", attempt=attempt, storage_key=f"{base}.mp4",
                            subtitle_key=f"{base}.ass", thumbnail_key=f"{base}.jpg", duration=res["duration"],
                            width=1080, height=1920, sha256=sha256_file(out), status="done",
-                           meta={"layout": res["layout"], "fps": res["fps"], "disclosure": disclosure,
+                           meta={"layout": res["layout"], "fps": res["fps"], "disclosure": plan["disclosure"],
                                  "words_out": res["words_out"], "face_coverage": plan.get("face_coverage")})
             db.add(r)
             cl = db.get(Clip, cid_)
@@ -539,6 +573,8 @@ def clip_qc(ctx: JobContext) -> dict:
                               after=text_in_range(words, end, end + 20), clip_s=probe(path)["duration"], ctx=ctx_text,
                               campaign_id=campaign_id, job_id=ctx.job_id)
         checks += qc.review_checks(review)
+        if retr:
+            qc.drop_unsupported_corrections(review, checks, retr)
         ok = qc.passed(checks)
         with session_scope() as db:
             rep = QCReport(clip_id=clip_id, render_id=render_id, attempt=attempt, passed=ok,
@@ -554,7 +590,10 @@ def clip_qc(ctx: JobContext) -> dict:
                 enqueue(db, "clip.captions", {"clip_id": clip_id}, campaign_id=campaign_id, idempotency_key=f"captions:{clip_id}")
                 return {"passed": True}
             failed_names = [ch.name for ch in checks if not ch.passed and ch.severity == "blocking"]
-            if attempt >= qc.MAX_ATTEMPTS:
+            # One extra round when the only problem left is subtitle words the reviewer has already corrected:
+            # that re-render is cheap and nearly always passes (live test: two good clips failed on this alone).
+            subtitle_only = failed_names == ["ai_subtitles_ok"] and bool(review.fixes.subtitle_corrections)
+            if attempt >= qc.MAX_ATTEMPTS + (1 if subtitle_only else 0):
                 cl.status = "failed"
                 cl.failure_reason = f"Failed QC after {attempt} attempts: {', '.join(failed_names)}. {review.verdict}"
                 audit(db, "clip.failed", "clip", clip_id, campaign_id=campaign_id, checks=failed_names)
@@ -572,7 +611,7 @@ def clip_qc(ctx: JobContext) -> dict:
             cl.status = "queued"
             audit(db, "clip.qc_failed", "clip", clip_id, campaign_id=campaign_id, attempt=attempt, checks=failed_names)
             enqueue(db, "clip.render", {"clip_id": clip_id, "rebuild_plan": rebuild or not new_plan.get("layout_forced")},
-                    campaign_id=campaign_id, idempotency_key=f"render:{clip_id}:{attempt + 1}")
+                    campaign_id=campaign_id, idempotency_key=f"render:{clip_id}:{attempt + 1}:{render_id}")
             return {"passed": False, "retrying": True, "failed": failed_names}
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -649,17 +688,11 @@ def clip_compliance(ctx: JobContext) -> dict:
         results = run_compliance(db, clip_id, job_id=ctx.job_id)
         audit(db, "clip.compliance_checked", "clip", clip_id, campaign_id=c.id, status=clip.compliance_status)
         auto = (c.settings or {}).get("auto_publish", False)
-        mode = (c.settings or {}).get("publish_mode", "private")
+        passed = [p for p, chs in results.items() if all(ch["passed"] for ch in chs)]
         queued = []
-        for p, chs in results.items():
-            if not all(ch["passed"] for ch in chs):
-                continue
-            if auto:
-                acc_id = ((c.settings or {}).get("accounts") or {}).get(p)
-                if acc_id:
-                    enqueue(db, "publish.start", {"clip_id": clip_id, "platform": p, "account_id": acc_id, "mode": mode},
-                            campaign_id=c.id, idempotency_key=f"publish:{clip_id}:{p}:{acc_id}")
-                    queued.append(p)
+        if auto and passed and growth_cfg.get_config(db)["scheduler_enabled"]:
+            # Autopilot: hold a slot per platform and ask the user; nothing is posted before their approval.
+            queued = [p.platform for p in autopilot.plan_clip(db, clip_id, passed)]
         blocked = {p: [ch["name"] for ch in chs if not ch["passed"]] for p, chs in results.items()}
         return {"status": clip.compliance_status, "blocked": blocked, "publish_queued": queued}
 
@@ -679,8 +712,12 @@ def publish_start(ctx: JobContext) -> dict:
         clip = db.get(Clip, clip_id)
         c = _require_running(db, clip.campaign_id)
         pub = db.scalar(select(Publication).where(Publication.idempotency_key == idem))
-        if pub and pub.status in {"uploading", "processing", "published", "draft_ready"}:
+        if pub and pub.status in {"uploading", "processing", "published", "draft_ready", "cancelled"}:
             return {"skipped": f"publication already {pub.status}"}
+        if pub and pub.status == "scheduled" and pub.scheduled_for:
+            wait = (pub.scheduled_for - datetime.now(timezone.utc)).total_seconds()
+            if wait > 60:  # rescheduled after the job was queued
+                raise RetryLater(wait, f"scheduled for {pub.scheduled_for.isoformat()}")
         # Fresh gate right before publishing (rules may have changed since compliance ran)
         results = run_compliance(db, clip_id, job_id=ctx.job_id, use_ai=False)
         failed = [ch for ch in results.get(platform, [{"name": "platform", "passed": False, "detail": "not allowed"}])
@@ -692,6 +729,8 @@ def publish_start(ctx: JobContext) -> dict:
             failed.append({"name": "content_restrictions", "detail": "content check has not passed"})
         if clip.status != "ready":
             failed.append({"name": "clip_status", "detail": f"clip is {clip.status}"})
+        if clip.approval_status != "approved":
+            failed.append({"name": "user_approval", "detail": f"clip is {clip.approval_status}, not approved by the user"})
         if pub is None:
             pub = Publication(clip_id=clip_id, platform=platform, social_account_id=acc_id, idempotency_key=idem, mode=mode)
             db.add(pub)
@@ -768,11 +807,14 @@ def publish_poll(ctx: JobContext) -> dict:
             pub.published_at = datetime.now(timezone.utc)
             clip.publication_status = "published"
             audit(db, "publication.confirmed", "publication", pid, campaign_id=clip.campaign_id, url=res.url)
+            autopilot.start_submission_window(db, pub)
             notify(db, "info", f"Published on {platform}", res.url or "", campaign_id=clip.campaign_id, link=f"/clips/{clip.id}")
             return {"status": "published", "url": res.url}
         if res.status == "draft_ready":
             pub.status = "draft_ready"
             notify(db, "info", f"{platform} draft ready", "Open the app to finish posting.", campaign_id=clip.campaign_id)
+            enqueue(db, "autopilot.alert", {"kind": "draft", "publication_id": pid}, campaign_id=clip.campaign_id,
+                    idempotency_key=f"alert:draft:{pid}")
             return {"status": "draft_ready"}
         if res.status == "failed":
             pub.status, pub.error = "failed", json.dumps(res.response)[:2000]
@@ -879,6 +921,13 @@ def metrics_poll(ctx: JobContext) -> dict:
     return {"snapshots": done, "errors": errors}
 
 
+@handler("maintenance.growth_analyze")
+def growth_analyze(ctx: JobContext) -> dict:
+    """Daily: analyst report, hook/duration priors for the moment finder, schedule proposals."""
+    with session_scope() as db:
+        return growth_opt.run(db, use_ai=bool(get_settings().anthropic_api_key))
+
+
 @handler("maintenance.retention")
 def retention(ctx: JobContext) -> dict:
     """Delete source material after the campaign licence ends (Clip Army Art. 8)."""
@@ -904,3 +953,6 @@ def retention(ctx: JobContext) -> dict:
             if p.is_dir() and p.stat().st_mtime < cutoff:
                 shutil.rmtree(p, ignore_errors=True)
     return {"sources_deleted": deleted}
+
+
+import app.autopilot.jobs  # noqa: E402,F401  (registers the autopilot handlers)

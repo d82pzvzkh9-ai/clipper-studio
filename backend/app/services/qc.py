@@ -68,6 +68,16 @@ def wer(ref: list[str], hyp: list[str]) -> float:
     return d[-1] / len(ref)
 
 
+def sync_offsets(words_out: list[dict], retranscribed: list[dict]) -> list[float]:
+    import difflib
+
+    a = [" ".join(normalize_words(w["w"])) for w in words_out]
+    b = [" ".join(normalize_words(w["w"])) for w in retranscribed]
+    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    return [abs(retranscribed[blk.b + k]["s"] - words_out[blk.a + k]["s"])
+            for blk in sm.get_matching_blocks() for k in range(blk.size) if a[blk.a + k]]
+
+
 def subtitle_checks(words_out: list[dict], duration: float, retranscribed: list[dict] | None) -> list[Check]:
     checks = []
     if not words_out:
@@ -81,17 +91,10 @@ def subtitle_checks(words_out: list[dict], duration: float, retranscribed: list[
         rate = wer(ref, hyp)
         checks.append(Check(name="subtitle_accuracy", passed=rate <= 0.25,
                             detail=f"WER {rate:.0%} vs independent re-transcription of the rendered audio"))
-        # sync: compare start times of matching words
-        offsets = []
-        j = 0
-        for w in words_out:
-            nw = normalize_words(w["w"])
-            while j < len(retranscribed) and normalize_words(retranscribed[j]["w"]) != nw and j < len(retranscribed) - 1:
-                if retranscribed[j]["s"] > w["s"] + 2:
-                    break
-                j += 1
-            if j < len(retranscribed) and normalize_words(retranscribed[j]["w"]) == nw:
-                offsets.append(abs(retranscribed[j]["s"] - w["s"]))
+        # sync: align the two word sequences (difflib) and compare start times of words that match in order.
+        # A greedy forward scan paired common words ("de", "het") with the wrong occurrence and reported
+        # offsets of ~2 s on perfectly synced clips.
+        offsets = sync_offsets(words_out, retranscribed)
         if offsets:
             offsets.sort()
             med = offsets[len(offsets) // 2]
@@ -115,6 +118,13 @@ def visibility_check(path: Path, layout: str, source_face_coverage: float | None
 # ----------------------------------------------------------------------------- AI review
 
 
+class SubtitleCorrection(BaseModel):
+    # A list of pairs, not dict[str, str]: structured outputs cannot express free-form keys, so a dict always came
+    # back empty and clips kept failing QC on the same subtitle errors (live test, Dec 2026).
+    wrong: str = Field(description="Word or short phrase exactly as it appears in the subtitles")
+    correct: str = Field(description="What the speaker actually says")
+
+
 class Fixes(BaseModel):
     extend_start_s: float = Field(0, description="Seconds to start earlier (needed context/setup). 0 if fine.")
     extend_end_s: float = Field(0, description="Seconds to end later (payoff/reaction cut off). 0 if fine.")
@@ -122,7 +132,10 @@ class Fixes(BaseModel):
     trim_end_s: float = Field(0, description="Seconds to end earlier (drags on). 0 if fine.")
     layout: str | None = Field(None, description="'track' (follow speaker) or 'fit' (whole frame) if framing is wrong")
     keep_silences: bool = Field(False, description="True if removed pauses hurt comedic timing")
-    subtitle_corrections: dict[str, str] = Field(default_factory=dict, description="wrong word -> correct word")
+    subtitle_corrections: list[SubtitleCorrection] = Field(
+        default_factory=list, description="Every subtitle mistake you noticed, as wrong -> correct pairs")
+
+
 
 
 class AIReview(BaseModel):
@@ -145,7 +158,9 @@ REVIEW_SYSTEM = """You are an independent quality reviewer for short vertical cl
 Judge only what a viewer would experience. Be strict: a clip only passes if it makes sense on its own,
 includes the full setup and payoff, starts strong, ends naturally, shows the right person, has accurate subtitles,
 keeps the speaker's meaning and respects the campaign restrictions.
-If something fails, propose concrete fixes (seconds to extend/trim, framing, subtitle word corrections)."""
+If something fails, propose concrete fixes (seconds to extend/trim, framing, subtitle word corrections).
+Subtitles must show exactly what is said: only correct words that were mis-heard. Never censor, soften or reword speech
+(swearing and slang stay), because changing someone's words is not allowed."""
 
 
 def ai_review(*, frames: list[bytes], subtitle_text: str, before: str, after: str, clip_s: float, ctx: str,
@@ -162,6 +177,26 @@ def ai_review(*, frames: list[bytes], subtitle_text: str, before: str, after: st
                     "Review the clip."})
     return structured(AIReview, system=REVIEW_SYSTEM, content=content, purpose="qc_review",
                       campaign_id=campaign_id, job_id=job_id, effort="high")
+
+
+def drop_unsupported_corrections(review: AIReview, checks: list[Check], retranscribed: list[dict]) -> None:
+    """Keep the reviewer from rewording speech: a "wrong" phrase that the independent re-transcription of the audio
+    also hears is what was said (live test: 'gezeik' -> 'gedoe' was proposed twice). If every proposed correction is
+    contradicted that way, the reviewer's subtitle complaint becomes a warning instead of a blocking failure."""
+    heard = " " + " ".join(normalize_words(" ".join(w["w"] for w in retranscribed))) + " "
+    proposed = review.fixes.subtitle_corrections
+    kept = [c for c in proposed if f" {' '.join(normalize_words(c.wrong))} " not in heard]
+    review.fixes.subtitle_corrections = kept
+    # The reviewer reads subtitle text but cannot hear the audio; the re-transcription can. When the measured word
+    # error rate is very low, a "subtitles wrong" verdict is a guess and must not fail the clip (live test: the
+    # reviewer flip-flopped between "ten minste" and "tenminste" on a clip with 2% WER).
+    wer_ok = any(ch.name == "subtitle_accuracy" and ch.passed and ch.detail.startswith("WER ")
+                 and int(ch.detail.split()[1].rstrip("%")) <= 5 for ch in checks)
+    if (proposed and not kept) or wer_ok:
+        for ch in checks:
+            if ch.name == "ai_subtitles_ok" and not ch.passed:
+                ch.severity = "warning"
+                ch.detail += " (not confirmed by the audio re-transcription)"
 
 
 def review_checks(r: AIReview) -> list[Check]:
@@ -198,7 +233,7 @@ def apply_fixes(plan: dict, fixes: Fixes, *, clip_start: float, clip_end: float,
         new["remove_silence"] = False
     if fixes.subtitle_corrections:
         corr = dict(new.get("subtitle_corrections") or {})
-        corr.update(fixes.subtitle_corrections)
+        corr.update({c.wrong.strip(): c.correct.strip() for c in fixes.subtitle_corrections if c.wrong.strip()})
         new["subtitle_corrections"] = corr
     new["version"] = int(plan.get("version", 1)) + 1
     return start, end, new

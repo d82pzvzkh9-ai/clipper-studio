@@ -59,7 +59,8 @@ def clip(c: Clip, **extra) -> dict:
     return {"id": c.id, "campaign_id": c.campaign_id, "source_video_id": c.source_video_id, "moment_id": c.moment_id,
             "start": c.start, "end": c.end, "status": c.status, "compliance_status": c.compliance_status,
             "publication_status": c.publication_status, "attempts": c.attempts, "edit_plan": c.edit_plan,
-            "failure_reason": c.failure_reason, "created_at": _v(c.created_at), "updated_at": _v(c.updated_at), **extra}
+            "failure_reason": c.failure_reason, "approval_status": c.approval_status, "approved_at": _v(c.approved_at),
+            "created_at": _v(c.created_at), "updated_at": _v(c.updated_at), **extra}
 
 
 def qc_report(q: QCReport) -> dict:
@@ -80,7 +81,9 @@ def caption(c: Caption) -> dict:
 def publication(p: Publication, **extra) -> dict:
     return {"id": p.id, "clip_id": p.clip_id, "platform": p.platform, "social_account_id": p.social_account_id,
             "status": p.status, "mode": p.mode, "external_id": p.external_id, "url": p.url, "error": p.error,
-            "published_at": _v(p.published_at), "package_key": p.package_key, "created_at": _v(p.created_at), **extra}
+            "published_at": _v(p.published_at), "package_key": p.package_key, "created_at": _v(p.created_at),
+            "scheduled_for": _v(p.scheduled_for), "growth": p.growth or {},
+            "submission_deadline": _v(p.submission_deadline), "submitted_at": _v(p.submitted_at), **extra}
 
 
 def account(a: SocialAccount) -> dict:

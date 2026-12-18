@@ -128,6 +128,12 @@ export default function RulebookPanel({ campaignId, onChange }: { campaignId: st
                   ) : <FieldValue name={k} rb={rb} value={((rb.data as Record<string, unknown>)[k] as string[])?.join(" · ")} />}
                 </Field>
               ))}
+              {!!rb.data.platform_mentions?.length && (
+                <Field label="Mentions per platform">
+                  <FieldValue name="platform_mentions" rb={rb}
+                    value={rb.data.platform_mentions.map((m) => `${PLATFORM_LABEL[m.platform] ?? m.platform}: ${m.mention}`).join(" · ")} />
+                </Field>
+              )}
             </div>
             <div className="mt-4 text-xs text-ink-500">Created {fmtDate(rb.created_at)} by {rb.created_by}. Older versions: {books!.length - 1}.</div>
           </Card>

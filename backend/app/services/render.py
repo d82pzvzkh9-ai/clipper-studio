@@ -2,8 +2,8 @@
 
 Output: 1080×1920, 9:16, H.264 High (yuv420p), AAC 48 kHz, ≤60 fps, loudness-normalised
 to −14 LUFS, faststart MP4. Burned-in subtitles (ASS via libass) with active-word
-highlight, placed inside the platform-safe area. A small advertising disclosure
-label is burned in at the top (Clip Army Art. 7: visible without scrolling or clicking).
+highlight, placed inside the platform-safe area. The advertising disclosure goes on the
+first caption line, not in the video; it is only burned in at the top when BURN_IN_DISCLOSURE is set.
 
 The renderer is driven by an *edit plan* (JSON) so QC can adjust it and re-render,
 and the user can correct it manually.
@@ -188,8 +188,9 @@ def group_words(words: list[dict], max_words: int = 3, max_chars: int = 18) -> l
 
 def build_ass(words_out: list[dict], *, disclosure: str | None, duration: float, emphasis: list[str] | None = None,
               highlight_color: str = "&H0000E5FF&", position: float = 0.70, uppercase: bool = False,
-              font: str = "Inter", font_size: int = 76) -> str:
-    """words_out: words already mapped to output time."""
+              font: str = "Inter", font_size: int = 76, hook_text: str | None = None, hook_s: float = 3.0) -> str:
+    """words_out: words already mapped to output time. `hook_text` is shown as a title for the first `hook_s`
+    seconds (campaigns often require a hook in the first 3 s, "in beeld of gesproken")."""
     margin_v = int(OUT_H * (1 - position))
     margin_v = max(margin_v, int(OUT_H * SAFE["bottom"]))
     margin_r = int(OUT_W * SAFE["right"])
@@ -206,6 +207,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Sub,{font},{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,{margin_l},{margin_r},{margin_v},1
 Style: Disclosure,{font},38,&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,1,0,3,10,0,8,60,60,{int(OUT_H * SAFE['top'])},1
+Style: Hook,{font},64,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,{margin_l},{margin_r},{int(OUT_H * SAFE['top']) + 110},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -213,9 +215,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines = []
     if disclosure:
         lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(duration)},Disclosure,,0,0,0,,{_esc(disclosure)}")
-    for g in group_words(words_out):
+    if hook_text and hook_text.strip():
+        end = min(hook_s, duration)
+        lines.append(f"Dialogue: 2,{_ass_time(0)},{_ass_time(end)},Hook,,0,0,0,,{{\\fad(0,250)}}{_esc(hook_text.strip())}")
+    groups = group_words(words_out)
+    for gi, g in enumerate(groups):
         g_start = g[0]["s"]
         g_end = g[-1]["e"] + 0.12
+        if gi + 1 < len(groups):  # never show two subtitle lines at once
+            g_end = min(g_end, groups[gi + 1][0]["s"])
         for i, w in enumerate(g):
             seg_start = g_start if i == 0 else w["s"]
             seg_end = g[i + 1]["s"] if i + 1 < len(g) else g_end
@@ -260,6 +268,25 @@ def font_dir() -> str:
     return "/usr/share/fonts"
 
 
+# Upload-safe encoding. TikTok/Shorts re-encode every upload and start playback from the
+# first keyframe at a low rung; a 1 s closed GOP, constant frame rate, no B-frames (so the
+# video needs no edit-list shift and its first frame sits at t=0) and a generous bitrate
+# keep the opening seconds clean after their transcode.
+UPLOAD_AUDIO_ARGS = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+UPLOAD_MUX_ARGS = ["-movflags", "+faststart"]
+
+
+def upload_video_args(fps: int, plan: dict | None = None) -> list[str]:
+    plan = plan or {}
+    return ["-c:v", "libx264", "-preset", plan.get("preset", "slow"), "-crf", str(plan.get("crf", 17)),
+            "-profile:v", "high", "-level", "4.2", "-pix_fmt", "yuv420p",
+            "-maxrate", "20M", "-bufsize", "40M",
+            "-g", str(fps), "-keyint_min", str(fps), "-bf", "0",
+            "-x264-params", "open-gop=0:scenecut=40",
+            "-fps_mode", "cfr", "-r", str(fps),
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
+
+
 def render(src: Path, out: Path, plan: dict, words: list[dict], work: Path) -> dict:
     info = probe(src)
     W, H = info["width"], info["height"]
@@ -273,11 +300,16 @@ def render(src: Path, out: Path, plan: dict, words: list[dict], work: Path) -> d
     rel = [[s - ss, e - ss] for s, e in segments]
     dur = output_duration(segments)
 
-    words_out = map_words([w for w in words if w["e"] > segments[0][0] and w["s"] < segments[-1][1]], segments)
+    # a word belongs to the clip if most of it is inside (no dangling last word of the previous sentence)
+    words_out = map_words([w for w in words if (w["s"] + w["e"]) / 2 >= segments[0][0]
+                           and (w["s"] + w["e"]) / 2 <= segments[-1][1]], segments)
+    # a word that runs past the cut (long trailing word timestamps) ends with the clip
+    words_out = [{**w, "e": min(w["e"], dur)} for w in words_out if w["s"] < dur]
     ass_path = work / "subs.ass"
     ass_path.write_text(build_ass(words_out, disclosure=plan.get("disclosure"), duration=dur,
                                   emphasis=plan.get("emphasis"), position=plan.get("subtitle_position", 0.70),
-                                  uppercase=plan.get("uppercase", False)), encoding="utf-8")
+                                  uppercase=plan.get("uppercase", False), hook_text=plan.get("hook_text")),
+                    encoding="utf-8")
 
     fc = []
     for i, (s, e) in enumerate(rel):
@@ -302,14 +334,13 @@ def render(src: Path, out: Path, plan: dict, words: list[dict], work: Path) -> d
                   f"gblur=sigma=12,scale={OUT_W}:{OUT_H},eq=brightness=-0.10[bgb];"
                   f"[fg]scale={fg_w}:-2:flags=lanczos[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2-80,setsar=1,fps={out_fps},{subs}[vout]")
     lufs = plan.get("loudness_lufs", -14)
+    # Audio already starts at t=0 (asetpts + concat). aresample async/first_pts padded and stretched it here:
+    # re-transcription WER went from 10% to 38% in the real-Whisper test.
     fc.append(f"[ac]loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000[aout]")
 
     cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{ss:.3f}", "-t", f"{total_in + pre + 0.5:.3f}", "-i", str(src),
            "-filter_complex", ";".join(fc), "-map", "[vout]", "-map", "[aout]",
-           "-c:v", "libx264", "-preset", plan.get("preset", "medium"), "-crf", str(plan.get("crf", 19)),
-           "-profile:v", "high", "-level", "4.2", "-pix_fmt", "yuv420p", "-maxrate", "14M", "-bufsize", "28M",
-           "-g", str(out_fps * 2), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-           "-movflags", "+faststart", str(out)]
+           *upload_video_args(out_fps, plan), *UPLOAD_AUDIO_ARGS, *UPLOAD_MUX_ARGS, str(out)]
     run(cmd, timeout=3600)
     thumb = out.with_suffix(".jpg")
     run(["ffmpeg", "-y", "-v", "error", "-ss", f"{min(1.0, dur / 3):.2f}", "-i", str(out), "-frames:v", "1",

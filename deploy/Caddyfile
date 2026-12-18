@@ -1,0 +1,14 @@
+# HTTPS front door for a Clipper Studio server. DOMAIN comes from .env.
+{$DOMAIN} {
+	encode gzip
+	request_body {
+		max_size 2GB
+	}
+	# API (OAuth callbacks, signed media for Instagram, uploads) straight to FastAPI
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

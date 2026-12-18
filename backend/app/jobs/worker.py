@@ -46,6 +46,11 @@ def schedule_periodic() -> None:
         enqueue(db, "maintenance.publication_status", idempotency_key=f"pubstatus:{hour}", priority=150)
         enqueue(db, "maintenance.rules_refresh", idempotency_key=f"rules:{day}", priority=200)
         enqueue(db, "maintenance.retention", idempotency_key=f"retention:{day}", priority=250)
+        enqueue(db, "maintenance.growth_analyze", idempotency_key=f"growth:{day}", priority=250)
+        now = datetime.now(timezone.utc)
+        enqueue(db, "autopilot.sweep", idempotency_key=f"autopilot:{hour}{now.minute // 5:02d}", priority=50)
+        if now.hour >= 7:  # morning check, ~08:00 Amsterdam
+            enqueue(db, "autopilot.supply_check", idempotency_key=f"supply:{day}", priority=200)
 
 
 def main() -> None:
@@ -62,7 +67,7 @@ def main() -> None:
     log.info("worker started with %d threads", n)
     last_sched = 0.0
     while not _stop.is_set():
-        if time.time() - last_sched > 300:
+        if time.time() - last_sched > 240:
             try:
                 schedule_periodic()
             except Exception:
