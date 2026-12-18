@@ -260,6 +260,25 @@ def font_dir() -> str:
     return "/usr/share/fonts"
 
 
+# Upload-safe encoding. TikTok/Shorts re-encode every upload and start playback from the
+# first keyframe at a low rung; a 1 s closed GOP, constant frame rate, no B-frames (so the
+# video needs no edit-list shift and its first frame sits at t=0) and a generous bitrate
+# keep the opening seconds clean after their transcode.
+UPLOAD_AUDIO_ARGS = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+UPLOAD_MUX_ARGS = ["-movflags", "+faststart"]
+
+
+def upload_video_args(fps: int, plan: dict | None = None) -> list[str]:
+    plan = plan or {}
+    return ["-c:v", "libx264", "-preset", plan.get("preset", "slow"), "-crf", str(plan.get("crf", 17)),
+            "-profile:v", "high", "-level", "4.2", "-pix_fmt", "yuv420p",
+            "-maxrate", "20M", "-bufsize", "40M",
+            "-g", str(fps), "-keyint_min", str(fps), "-bf", "0",
+            "-x264-params", "open-gop=0:scenecut=40",
+            "-fps_mode", "cfr", "-r", str(fps),
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
+
+
 def render(src: Path, out: Path, plan: dict, words: list[dict], work: Path) -> dict:
     info = probe(src)
     W, H = info["width"], info["height"]
@@ -302,14 +321,11 @@ def render(src: Path, out: Path, plan: dict, words: list[dict], work: Path) -> d
                   f"gblur=sigma=12,scale={OUT_W}:{OUT_H},eq=brightness=-0.10[bgb];"
                   f"[fg]scale={fg_w}:-2:flags=lanczos[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2-80,setsar=1,fps={out_fps},{subs}[vout]")
     lufs = plan.get("loudness_lufs", -14)
-    fc.append(f"[ac]loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000[aout]")
+    fc.append(f"[ac]loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000:async=1:first_pts=0[aout]")
 
     cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{ss:.3f}", "-t", f"{total_in + pre + 0.5:.3f}", "-i", str(src),
            "-filter_complex", ";".join(fc), "-map", "[vout]", "-map", "[aout]",
-           "-c:v", "libx264", "-preset", plan.get("preset", "medium"), "-crf", str(plan.get("crf", 19)),
-           "-profile:v", "high", "-level", "4.2", "-pix_fmt", "yuv420p", "-maxrate", "14M", "-bufsize", "28M",
-           "-g", str(out_fps * 2), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-           "-movflags", "+faststart", str(out)]
+           *upload_video_args(out_fps, plan), *UPLOAD_AUDIO_ARGS, *UPLOAD_MUX_ARGS, str(out)]
     run(cmd, timeout=3600)
     thumb = out.with_suffix(".jpg")
     run(["ffmpeg", "-y", "-v", "error", "-ss", f"{min(1.0, dur / 3):.2f}", "-i", str(out), "-frames:v", "1",
