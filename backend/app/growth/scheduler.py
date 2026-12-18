@@ -21,7 +21,7 @@ from app.growth import config as gcfg
 from app.growth.stats import thompson_pick
 from app.models import Campaign, Clip, Moment, Publication
 
-INACTIVE = ("failed", "blocked", "cancelled")
+INACTIVE = ("failed", "blocked", "cancelled", "expired")
 
 
 @dataclass

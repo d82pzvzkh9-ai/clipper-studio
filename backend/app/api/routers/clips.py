@@ -230,6 +230,10 @@ def publish(clip_id: str, body: PublishIn, db: Session = Depends(get_db)):
         raise HTTPException(404)
     if c.status != "ready":
         raise HTTPException(409, f"Clip is '{c.status}'; only clips that passed QC can be published.")
+    if c.approval_status != "approved":
+        # Pressing Publish on a clip is the user's own approval of that clip.
+        c.approval_status, c.approved_at = "approved", datetime.now(timezone.utc)
+        audit(db, "clip.approved", "clip", clip_id, actor="user", campaign_id=c.campaign_id, via="publish")
     acc = None
     if body.mode != "package":
         acc = db.get(SocialAccount, body.account_id) if body.account_id else None

@@ -8,6 +8,7 @@ services:
       POSTGRES_USER: clipper
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-clipper-local}
     volumes: [pgdata:/var/lib/postgresql/data]
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U clipper"]
       interval: 5s
@@ -20,6 +21,7 @@ services:
       DATABASE_URL: postgresql+psycopg://clipper:${POSTGRES_PASSWORD:-clipper-local}@db:5432/clipper
     volumes: [media:/data]
     ports: ["127.0.0.1:8000:8000"]
+    restart: unless-stopped
     depends_on: { db: { condition: service_healthy } }
 
   worker:
@@ -29,6 +31,18 @@ services:
       DATABASE_URL: postgresql+psycopg://clipper:${POSTGRES_PASSWORD:-clipper-local}@db:5432/clipper
     volumes: [media:/data]
     command: ["python", "-m", "app.jobs.worker"]
+    restart: unless-stopped
+    depends_on: { api: { condition: service_started } }
+
+  # Telegram bot: approvals, post links and Clip Army confirmations from your phone (no public webhook needed)
+  bot:
+    build: ./backend
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://clipper:${POSTGRES_PASSWORD:-clipper-local}@db:5432/clipper
+    volumes: [media:/data]
+    command: ["python", "-m", "app.autopilot.bot"]
+    restart: unless-stopped
     depends_on: { api: { condition: service_started } }
 
   web:
@@ -36,8 +50,22 @@ services:
       context: ./frontend
       args: { API_URL: "http://api:8000" }
     ports: ["127.0.0.1:3000:3000"]
+    restart: unless-stopped
     depends_on: [api]
+
+  # Server only (`docker compose --profile server up -d`): HTTPS with an automatic Let's Encrypt certificate.
+  # Needs DOMAIN in .env pointing at this server. See docs/automation/SERVER_HETZNER.md.
+  caddy:
+    image: caddy:2
+    profiles: ["server"]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports: ["80:80", "443:443"]
+    volumes: ["./deploy/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data"]
+    restart: unless-stopped
+    depends_on: [api, web]
 
 volumes:
   pgdata:
   media:
+  caddy_data:

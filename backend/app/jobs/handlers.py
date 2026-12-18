@@ -19,10 +19,10 @@ from sqlalchemy import delete, select
 from app.config import get_settings
 from app.db import session_scope
 from app.events import audit, log, notify
+from app.autopilot import core as autopilot
 from app.growth import config as growth_cfg
 from app.growth import hooks as growth_hooks
 from app.growth import optimizer as growth_opt
-from app.growth import scheduler as growth_sched
 from app.jobs.queue import BlockedError, JobContext, PermanentError, RetryLater, enqueue, handler
 from app.models import (AnalysisRun, Campaign, Caption, Clip, ClipRender, ComplianceReport, MetricSnapshot, Moment,
                         Publication, QCReport, RuleSource, SocialAccount, SourceVideo, Transcript)
@@ -688,27 +688,11 @@ def clip_compliance(ctx: JobContext) -> dict:
         results = run_compliance(db, clip_id, job_id=ctx.job_id)
         audit(db, "clip.compliance_checked", "clip", clip_id, campaign_id=c.id, status=clip.compliance_status)
         auto = (c.settings or {}).get("auto_publish", False)
-        mode = (c.settings or {}).get("publish_mode", "private")
+        passed = [p for p, chs in results.items() if all(ch["passed"] for ch in chs)]
         queued = []
-        for p, chs in results.items():
-            if not all(ch["passed"] for ch in chs):
-                continue
-            if auto:
-                acc_id = ((c.settings or {}).get("accounts") or {}).get(p)
-                if acc_id:
-                    delay = 0.0
-                    if growth_cfg.get_config(db)["scheduler_enabled"]:
-                        pub = growth_sched.reserve(db, clip_id, p, mode=mode, account_id=acc_id)
-                        if pub is None:
-                            notify(db, "warning", f"No {p} posting slot available",
-                                   "Daily caps are full for the next two weeks or the campaign ends first.",
-                                   campaign_id=c.id, link=f"/clips/{clip_id}")
-                            continue
-                        if pub.scheduled_for:
-                            delay = max(0.0, (pub.scheduled_for - datetime.now(timezone.utc)).total_seconds())
-                    enqueue(db, "publish.start", {"clip_id": clip_id, "platform": p, "account_id": acc_id, "mode": mode},
-                            campaign_id=c.id, idempotency_key=f"publish:{clip_id}:{p}:{acc_id}", delay_seconds=delay)
-                    queued.append(p)
+        if auto and passed and growth_cfg.get_config(db)["scheduler_enabled"]:
+            # Autopilot: hold a slot per platform and ask the user; nothing is posted before their approval.
+            queued = [p.platform for p in autopilot.plan_clip(db, clip_id, passed)]
         blocked = {p: [ch["name"] for ch in chs if not ch["passed"]] for p, chs in results.items()}
         return {"status": clip.compliance_status, "blocked": blocked, "publish_queued": queued}
 
@@ -728,7 +712,7 @@ def publish_start(ctx: JobContext) -> dict:
         clip = db.get(Clip, clip_id)
         c = _require_running(db, clip.campaign_id)
         pub = db.scalar(select(Publication).where(Publication.idempotency_key == idem))
-        if pub and pub.status in {"uploading", "processing", "published", "draft_ready"}:
+        if pub and pub.status in {"uploading", "processing", "published", "draft_ready", "cancelled"}:
             return {"skipped": f"publication already {pub.status}"}
         if pub and pub.status == "scheduled" and pub.scheduled_for:
             wait = (pub.scheduled_for - datetime.now(timezone.utc)).total_seconds()
@@ -745,6 +729,8 @@ def publish_start(ctx: JobContext) -> dict:
             failed.append({"name": "content_restrictions", "detail": "content check has not passed"})
         if clip.status != "ready":
             failed.append({"name": "clip_status", "detail": f"clip is {clip.status}"})
+        if clip.approval_status != "approved":
+            failed.append({"name": "user_approval", "detail": f"clip is {clip.approval_status}, not approved by the user"})
         if pub is None:
             pub = Publication(clip_id=clip_id, platform=platform, social_account_id=acc_id, idempotency_key=idem, mode=mode)
             db.add(pub)
@@ -821,11 +807,14 @@ def publish_poll(ctx: JobContext) -> dict:
             pub.published_at = datetime.now(timezone.utc)
             clip.publication_status = "published"
             audit(db, "publication.confirmed", "publication", pid, campaign_id=clip.campaign_id, url=res.url)
+            autopilot.start_submission_window(db, pub)
             notify(db, "info", f"Published on {platform}", res.url or "", campaign_id=clip.campaign_id, link=f"/clips/{clip.id}")
             return {"status": "published", "url": res.url}
         if res.status == "draft_ready":
             pub.status = "draft_ready"
             notify(db, "info", f"{platform} draft ready", "Open the app to finish posting.", campaign_id=clip.campaign_id)
+            enqueue(db, "autopilot.alert", {"kind": "draft", "publication_id": pid}, campaign_id=clip.campaign_id,
+                    idempotency_key=f"alert:draft:{pid}")
             return {"status": "draft_ready"}
         if res.status == "failed":
             pub.status, pub.error = "failed", json.dumps(res.response)[:2000]
@@ -964,3 +953,6 @@ def retention(ctx: JobContext) -> dict:
             if p.is_dir() and p.stat().st_mtime < cutoff:
                 shutil.rmtree(p, ignore_errors=True)
     return {"sources_deleted": deleted}
+
+
+import app.autopilot.jobs  # noqa: E402,F401  (registers the autopilot handlers)

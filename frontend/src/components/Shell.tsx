@@ -14,6 +14,7 @@ const NAV = [
   { href: "/analysis", label: "AI Analysis", icon: "✦" },
   { href: "/moments", label: "Selected Moments", icon: "◆" },
   { href: "/clips", label: "Generated Clips", icon: "▤" },
+  { href: "/approvals", label: "Goedkeuren", icon: "✓" },
   { href: "/publishing", label: "Publishing", icon: "↗" },
   { href: "/growth", label: "Growth Engine", icon: "↑" },
   { href: "/analytics", label: "Analytics", icon: "▲" },

@@ -188,17 +188,21 @@ function SettingsTab({ c, onSaved }: { c: Campaign; onSaved: () => void }) {
               </select>
             </Field>
           ))}
-          <Field label="Publish mode">
-            <select className={inputCls} value={s.publish_mode} onChange={(e) => setS({ ...s, publish_mode: e.target.value })}>
-              <option value="private">Private upload (only you can see it)</option>
-              <option value="draft">Draft / inbox (finish in the app; TikTok)</option>
-              <option value="direct">Public post</option>
-            </select>
-          </Field>
+          {["tiktok", "instagram", "youtube"].filter((p) => allowed.includes(p)).map((p) => (
+            <Field key={`mode-${p}`} label={`${PLATFORM_LABEL[p]}: how to post`}>
+              <select className={inputCls} value={s.publish_modes?.[p] ?? DEFAULT_MODES[p]}
+                onChange={(e) => setS({ ...s, publish_modes: { ...DEFAULT_MODES, ...(s.publish_modes ?? {}), [p]: e.target.value } })}>
+                <option value="direct">Public post through the API (needs an approved app)</option>
+                {p === "tiktok" && <option value="draft">Draft in the TikTok inbox (you tap post)</option>}
+                <option value="package">Send to my phone at the planned time (I post it)</option>
+                <option value="private">Private upload (testing only)</option>
+              </select>
+            </Field>
+          ))}
           <label className="flex items-start gap-3 rounded-xl bg-ink-850 p-3 text-sm">
             <input type="checkbox" className="mt-0.5" checked={s.auto_publish} onChange={(e) => setS({ ...s, auto_publish: e.target.checked })} />
-            <span>Publish automatically after a clip passes QC and every compliance check.
-              {s.publish_mode === "direct" && <b className="text-amber-300"> This posts publicly without asking each time.</b>}</span>
+            <span>Autopilot: plan every clip that passes QC and compliance into the posting schedule.
+              <b className="text-ink-100"> Nothing is posted until you approve the clip</b> (Approvals page or Telegram).</span>
           </label>
         </div>
       </Card>
@@ -208,6 +212,8 @@ function SettingsTab({ c, onSaved }: { c: Campaign; onSaved: () => void }) {
     </div>
   );
 }
+
+const DEFAULT_MODES: Record<string, string> = { tiktok: "draft", instagram: "direct", youtube: "package" };
 
 function ActivityTab({ campaignId }: { campaignId: string }) {
   const { data } = useApi<{ at: string; actor: string; action: string; entity_type: string; entity_id: string; data: Record<string, unknown> }[]>(`/api/audit?campaign_id=${campaignId}`, { poll: 10000 });

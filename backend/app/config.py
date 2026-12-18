@@ -74,6 +74,10 @@ class Settings(BaseSettings):
 
     # --- notifications -----------------------------------------------------------
     notify_webhook_url: str | None = None  # e.g. an n8n / Slack webhook
+    # Autopilot phone alerts: approve clips, post handoffs and Clip Army reminders via a Telegram bot.
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None  # only this chat may approve; get it with /start (see docs/automation)
+    cliparmy_url: str = "https://cliparmy.nl"
 
     @property
     def auth_enabled(self) -> bool:

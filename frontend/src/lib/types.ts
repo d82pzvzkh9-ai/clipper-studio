@@ -5,7 +5,8 @@ export type Campaign = {
   stats?: CampaignStats; rulebook?: Rulebook | null; rulebook_status?: string | null;
 };
 export type CampaignSettings = {
-  clips_per_source: number; max_clips: number; min_overall: number; auto_publish: boolean; publish_mode: string;
+  clips_per_source: number; max_clips: number; min_overall: number; auto_publish: boolean; publish_mode?: string;
+  publish_modes?: Record<string, string>;
   platforms: string[]; accounts: Record<string, string>; retention_days_after_end: number;
 };
 export type CampaignStats = {
@@ -54,6 +55,7 @@ export type Publication = {
   id: string; clip_id: string; platform: string; social_account_id: string | null; status: string; mode: string;
   external_id: string | null; url: string | null; error: string | null; published_at: string | null; package_key: string | null;
   created_at: string; clip_title?: string | null; campaign_id?: string;
+  scheduled_for?: string | null; submission_deadline?: string | null; submitted_at?: string | null;
 };
 export type Clip = {
   id: string; campaign_id: string; source_video_id: string; moment_id: string; start: number; end: number; status: string;
@@ -61,6 +63,7 @@ export type Clip = {
   failure_reason: string | null; created_at: string; updated_at: string; title?: string | null; overall?: number | null;
   category?: string | null; render?: Render | null; moment?: Moment; source?: Source; renders?: Render[]; qc?: QCReport[];
   compliance?: Compliance[]; captions?: Caption[]; publications?: Publication[];
+  approval_status?: string; approved_at?: string | null;
 };
 export type Job = {
   id: string; type: string; payload: Record<string, unknown>; status: string; attempts: number; max_attempts: number;

@@ -17,7 +17,7 @@ from app.growth import analytics as an
 from app.growth import config as gcfg
 from app.growth import scheduler as sched
 from app.growth.hooks import HOOKS
-from app.models import Clip, GrowthDecision, MetricSnapshot, Publication, SocialAccount
+from app.models import GrowthDecision, MetricSnapshot, Publication
 
 router = APIRouter(prefix="/api/growth", tags=["growth"])
 
@@ -82,25 +82,15 @@ class Posted(BaseModel):
 @router.post("/publications/{pid}/posted")
 def mark_posted(pid: str, body: Posted, db: Session = Depends(get_db)):
     """Register a manually posted clip (package mode) so it enters analytics and metrics polling."""
+    from app.autopilot.core import register_manual_post
+
     pub = db.get(Publication, pid)
     if not pub:
         raise HTTPException(404)
-    if pub.status not in ("package_ready", "scheduled", "draft_ready"):
-        raise HTTPException(409, f"Publication is '{pub.status}'.")
-    if not body.url.startswith("https://"):
-        raise HTTPException(422, "Use the https link of the post.")
-    at = body.posted_at or datetime.now(timezone.utc)
-    at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
-    pub.status, pub.url, pub.published_at = "published", body.url, at.astimezone(timezone.utc)
-    pub.external_id = body.external_id or external_id_from_url(pub.platform, body.url)
-    if pub.social_account_id is None:
-        acc = db.scalar(select(SocialAccount).where(SocialAccount.platform == pub.platform,
-                                                    SocialAccount.status == "active"))
-        pub.social_account_id = acc.id if acc else None
-    pub.growth = {**(pub.growth or {}), "manual": True}
-    clip = db.get(Clip, pub.clip_id)
-    clip.publication_status = "published"
-    audit(db, "publication.marked_posted", "publication", pid, actor="user", url=body.url)
+    try:
+        register_manual_post(db, pub, body.url, posted_at=body.posted_at, external_id=body.external_id)
+    except ValueError as e:
+        raise HTTPException(409 if "Publication is" in str(e) else 422, str(e)) from e
     db.commit()
     return ser.publication(pub)
 
