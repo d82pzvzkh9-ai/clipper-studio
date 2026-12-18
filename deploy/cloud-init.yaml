@@ -1,0 +1,21 @@
+#cloud-config
+# Paste this whole file into "Cloud config" when creating a Hetzner server (Ubuntu 24.04).
+# Fill in the four values first. They stay on your server only; nothing is sent to anyone else.
+package_update: true
+packages: [docker.io, docker-compose-v2, git, ufw, curl]
+write_files:
+  - path: /root/clipper.env.in
+    permissions: "0600"
+    content: |
+      ADMIN_PASSWORD=KIES-EEN-WACHTWOORD-VAN-MINSTENS-10-TEKENS
+      ANTHROPIC_API_KEY=PLAK-HIER-JE-ANTHROPIC-SLEUTEL
+      OPENAI_API_KEY=
+      GITHUB_TOKEN=PLAK-HIER-JE-GITHUB-TOKEN
+runcmd:
+  - |
+    bash -c 'set -a; . /root/clipper.env.in; set +a
+    umask 077
+    printf "https://x-access-token:%s@github.com\n" "$GITHUB_TOKEN" > /root/.git-credentials
+    git config --global credential.helper store
+    git clone https://github.com/d82pzvzkh9-ai/clipper-studio.git /opt/clipper-studio
+    /opt/clipper-studio/deploy/server-install.sh > /var/log/clipper-install.log 2>&1'
