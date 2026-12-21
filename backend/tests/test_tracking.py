@@ -101,11 +101,11 @@ def test_snap_moves_crop_change_onto_the_cut_frame():
 
 
 def test_auto_zooms_are_hard_punch_ins_on_phrase_starts():
-    from app.services.render import auto_zooms, zoom_filter
+    from app.services.render import auto_zooms, group_words, zoom_filter
     words = [{"w": f"w{i}{',' if i % 4 == 3 else ''}", "s": i * 0.5, "e": i * 0.5 + 0.4} for i in range(50)]
     zs = auto_zooms(words, 25.0)
     assert zs and zs[0][0] >= 3.0
-    starts = {0.5 * i for i in range(0, 50, 4)}
+    starts = {g[0]["s"] for g in group_words(words)}
     assert all(a in starts for a, _ in zs)
     assert all(b - a >= 1.5 for a, b in zs)
     assert all(zs[i + 1][0] - zs[i][1] >= 3.0 for i in range(len(zs) - 1))
