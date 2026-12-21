@@ -1,6 +1,6 @@
 """Autopilot: per-clip approval gate, slot holding, hand-offs, Clip Army deadline, Telegram bot."""
 
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +14,16 @@ from app.jobs.queue import JobContext
 from app.models import Campaign, Job, Publication, Setting, SocialAccount
 from tests.test_growth import AMS, local, make_campaign, make_clip
 
-MON_9 = local(2026, 12, 21, 9, 0).astimezone(timezone.utc)
+# A Monday in the future, so slot times stay ahead of the real clock (jobs' run_after uses it).
+_today = datetime.now(AMS).date()
+MON = _today + timedelta(days=7 - _today.weekday())
+
+
+def mon(h, mi=0):
+    return local(MON.year, MON.month, MON.day, h, mi).astimezone(timezone.utc)
+
+
+MON_9 = mon(9)
 
 
 @pytest.fixture
@@ -125,7 +134,7 @@ def test_unapproved_slot_expires_and_approval_picks_a_new_slot():
         _, clip = setup_clip(db)
         cid = clip.id
     plan(cid, platforms=("tiktok",))
-    later = local(2026, 12, 21, 13, 0).astimezone(timezone.utc)  # 12:30 slot passed
+    later = mon(13, 0)  # 12:30 slot passed
     with session_scope() as db:
         assert core.sweep(db, now=later)["expired"] == 1
     with session_scope() as db:
@@ -178,12 +187,12 @@ def test_approval_reminder_and_request_message(sent):
     plan(cid, platforms=("tiktok",))
     apj.approval_request(JobContext(job_id="j", worker_id="w", campaign_id=None, attempt=1, payload={"clip_id": cid}))
     text, buttons = sent[-1]
-    assert "Gepland" in text and "ma 21-12 12:30" in text and f"Ref: C-{cid}" in text
+    assert "Gepland" in text and f"ma {MON:%d-%m} 12:30" in text and f"Ref: C-{cid}" in text
     assert buttons[0][0] == ("✅ Goedkeuren", f"ok:{cid}")
     with session_scope() as db:
-        r = core.sweep(db, now=local(2026, 12, 21, 11, 45).astimezone(timezone.utc))
+        r = core.sweep(db, now=mon(11, 45))
         assert r["approval_reminders"] == 1
-        assert core.sweep(db, now=local(2026, 12, 21, 11, 50).astimezone(timezone.utc))["approval_reminders"] == 0
+        assert core.sweep(db, now=mon(11, 50))["approval_reminders"] == 0
 
 
 def test_manual_post_starts_clip_army_window_and_reminders(sent):
@@ -197,7 +206,7 @@ def test_manual_post_starts_clip_army_window_and_reminders(sent):
         core.approve(db, cid, actor="user", now=MON_9)
         pub = db.scalar(select(Publication))
         pub.status = "package_ready"
-        posted = local(2026, 12, 21, 17, 35).astimezone(timezone.utc)
+        posted = mon(17, 35)
         core.register_manual_post(db, pub, "https://youtube.com/shorts/abcdef123", posted_at=posted)
         assert pub.submission_deadline == posted + timedelta(hours=3) and pub.external_id == "abcdef123"
         pid = pub.id
@@ -205,7 +214,7 @@ def test_manual_post_starts_clip_army_window_and_reminders(sent):
         assert len(jobs(db, "autopilot.alert")) == 1
     apj.alert(JobContext(job_id="j", worker_id="w", campaign_id=None, attempt=1, payload={"kind": "live", "publication_id": pid}))
     text, buttons = sent[-1]
-    assert "Live op YouTube Shorts" in text and "ma 21-12 20:35" in text
+    assert "Live op YouTube Shorts" in text and f"ma {MON:%d-%m} 20:35" in text
     assert ("✅ Ingediend", f"sub:{pid}") in buttons[1]
     with session_scope() as db:
         assert core.sweep(db, now=posted + timedelta(hours=2, minutes=10))["submit_reminders"] == 1
