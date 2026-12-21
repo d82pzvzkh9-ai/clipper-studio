@@ -252,7 +252,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Sub,{font},{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,{margin_l},{margin_r},{margin_v},1
 Style: Disclosure,{font},38,&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,1,0,3,10,0,8,60,60,{int(OUT_H * SAFE['top'])},1
-Style: Hook,{font},64,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,{margin_l},{margin_r},{int(OUT_H * SAFE['top']) + 110},1
+Style: Hook,{font},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,{margin_l},{margin_r},{int(OUT_H * SAFE['top']) + 110},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -286,6 +286,40 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     parts.append(t)
             lines.append(f"Dialogue: 0,{_ass_time(seg_start)},{_ass_time(seg_end)},Sub,,0,0,0,,{' '.join(parts)}")
     return head + "\n".join(lines) + "\n"
+
+
+ZOOM = 1.12  # punch-in factor
+
+
+def auto_zooms(words_out: list[dict], duration: float, *, first: float = 3.0, every: float = 4.0,
+               hold: float = 3.0) -> list[list[float]]:
+    """Punch-in windows (output time) that start on a sentence/phrase start, so the frame changes every few
+    seconds without a slow, stuttery zoom. Hard cuts between 1.0x and ZOOM only."""
+    starts = [g[0]["s"] for g in group_words(words_out)]
+    out, t = [], first
+    while t < duration - 1.5:
+        s = min((x for x in starts if x >= t), default=None)
+        if s is None or s > t + 1.5:
+            s = t
+        e = min(s + hold, duration)
+        nxt = min((x for x in starts if x >= s + hold - 0.5 and x <= s + hold + 1.0), default=None)
+        if nxt is not None:
+            e = min(nxt, duration)
+        if e - s >= 1.5:
+            out.append([round(s, 3), round(e, 3)])
+        t = e + every
+    return out
+
+
+def zoom_filter(zooms: list[list[float]], label_in: str, label_out: str) -> str:
+    """Overlay a centred, slightly raised ZOOM crop during each window (no animation: hard punch-ins)."""
+    zw = int(OUT_W * ZOOM) // 2 * 2
+    zh = int(OUT_H * ZOOM) // 2 * 2
+    x = (zw - OUT_W) // 2
+    y = int((zh - OUT_H) * 0.35)
+    en = "+".join(f"between(t,{a:.3f},{b - 0.001:.3f})" for a, b in zooms)
+    return (f"[{label_in}]split[zb][zs];[zs]scale={zw}:{zh}:flags=lanczos,crop={OUT_W}:{OUT_H}:{x}:{y}[zz];"
+            f"[zb][zz]overlay=0:0:enable='{en}'[{label_out}]")
 
 
 def map_words(words: list[dict], segments: list[list[float]]) -> list[dict]:
@@ -370,7 +404,15 @@ def render(src: Path, out: Path, plan: dict, words: list[dict], work: Path) -> d
         kfs = snap_to_cuts(plan.get("keyframes") or [],
                            output_cuts(src, ss, total_in + pre + 0.5, rel))
         x = crop_x_expr(kfs, W, cw)
-        fc.append(f"[vc]crop=w={cw}:h={H}:x='{x}':y=0,scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1,fps={out_fps},{subs}[vout]")
+        zooms = plan.get("zooms")
+        if zooms is None:
+            zooms = auto_zooms(words_out, dur) if plan.get("auto_zoom", True) else []
+        if zooms:
+            fc.append(f"[vc]crop=w={cw}:h={H}:x='{x}':y=0,scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1,fps={out_fps}[vb]")
+            fc.append(zoom_filter(zooms, "vb", "vz"))
+            fc.append(f"[vz]{subs}[vout]")
+        else:
+            fc.append(f"[vc]crop=w={cw}:h={H}:x='{x}':y=0,scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1,fps={out_fps},{subs}[vout]")
     elif layout == "native":
         fc.append(f"[vc]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease:flags=lanczos,"
                   f"pad={OUT_W}:{OUT_H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={out_fps},{subs}[vout]")
